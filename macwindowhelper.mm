@@ -73,6 +73,8 @@ MacForegroundWatcher::~MacForegroundWatcher() {
 }
 
 void MacForegroundWatcher::handleFrontmostApp(const QString &bundleId, const QString &appName, int pid) {
+    const bool prevTdxOrSelf = m_tdxOrSelf;
+    const bool isSelf = (pid == static_cast<int>(getpid()));
     const bool active = matchTdxOrSelf(bundleId, appName, pid);
     if (active == m_tdxOrSelf && bundleId == m_bundleId && appName == m_appName) {
         return;
@@ -84,6 +86,56 @@ void MacForegroundWatcher::handleFrontmostApp(const QString &bundleId, const QSt
     if (stateChanged) {
         emit foregroundChanged(m_tdxOrSelf, m_bundleId, m_appName);
     }
+    // User switched from an external app directly to tdx_companion -> bring Tongdaxin/Parallels up too
+    if (!prevTdxOrSelf && isSelf) {
+        emit selfActivatedFromExternal();
+    }
+}
+
+void MacForegroundWatcher::bringTdxWithSelfToFront(QWidget *selfWidget) {
+    static NSTimeInterval s_lastTrigger = 0;
+    const NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    if (now - s_lastTrigger < 0.6) return;
+    s_lastTrigger = now;
+
+    NSRunningApplication *target = nil;
+    NSRunningApplication *fallbackParallels = nil;
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        if ([app processIdentifier] == getpid()) continue;
+        const QString bid = toQString([app bundleIdentifier]).toLower();
+        const QString name = toQString([app localizedName]);
+        if (name.contains("通达信") || name.contains("TdxW", Qt::CaseInsensitive) ||
+            bid.startsWith("com.parallels.winapp.")) {
+            target = app;
+            break;
+        }
+        if (bid == "com.parallels.desktop.console" || bid.contains("parallels")) {
+            fallbackParallels = app;
+        }
+    }
+    if (!target) target = fallbackParallels;
+    if (!target) return;
+
+    // 1. Bring Tongdaxin / Parallels window to front
+    [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+
+    // 2. Re-focus tdx_companion right above Tongdaxin so keyboard scanning keeps working
+    NSWindow *selfWin = nil;
+    if (selfWidget) {
+        WId wid = selfWidget->winId();
+        if (wid) {
+            NSView *view = reinterpret_cast<NSView *>(wid);
+            selfWin = [view window];
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        [NSApp activateIgnoringOtherApps:YES];
+        if (selfWin) {
+            [selfWin setLevel:NSFloatingWindowLevel];
+            [selfWin makeKeyAndOrderFront:nil];
+        }
+    });
 }
 
 void MacForegroundWatcher::setWindowFloating(QWidget *widget, bool floating, bool bringToFrontNoFocus) {

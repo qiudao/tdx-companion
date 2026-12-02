@@ -73,6 +73,9 @@ MainWindow::MainWindow(QWidget *parent)
         m_tdxFrontmost = isTdxOrSelf;
         syncVisibilityWithTdxForeground();
     });
+    connect(m_fgWatcher, &MacForegroundWatcher::selfActivatedFromExternal, this, [this]() {
+        MacForegroundWatcher::bringTdxWithSelfToFront(this);
+    });
     if (m_hudEnabled && m_tdxFrontmost && m_tdxInKlineView) m_hud->show();
 
     auto *scHud = new QShortcut(QKeySequence("Ctrl+U"), this);

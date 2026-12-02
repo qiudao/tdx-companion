@@ -16,9 +16,11 @@ public:
     QString frontmostAppName() const { return m_appName; }
 
     static void setWindowFloating(QWidget *widget, bool floating, bool bringToFrontNoFocus);
+    static void bringTdxWithSelfToFront(QWidget *selfWidget);
 
 signals:
     void foregroundChanged(bool isTdxOrSelf, const QString &bundleId, const QString &appName);
+    void selfActivatedFromExternal();
 
 private:
     void handleFrontmostApp(const QString &bundleId, const QString &appName, int pid);
