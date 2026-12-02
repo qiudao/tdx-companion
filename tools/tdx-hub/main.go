@@ -4,8 +4,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,7 +21,7 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
-const hubVersion = "0.1.0"
+const hubVersion = "0.2.0"
 
 var (
 	startTime = time.Now()
@@ -23,6 +29,9 @@ var (
 	cacheMu       sync.RWMutex
 	cachedNotices *NoticesPayload
 	cachedLimitUp *LimitUpPayload
+
+	tdxAgentMu   sync.RWMutex
+	tdxAgentBase string // e.g. http://10.211.55.5:19876
 )
 
 func chinaLoc() *time.Location {
@@ -33,11 +42,68 @@ func chinaLoc() *time.Location {
 	return loc
 }
 
+func isTradingTime(now time.Time) bool {
+	wd := now.Weekday()
+	if wd == time.Saturday || wd == time.Sunday {
+		return false
+	}
+	hm := now.Hour()*100 + now.Minute()
+	return (hm >= 914 && hm <= 1132) || (hm >= 1259 && hm <= 1505)
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func detectTdxAgentBase(flagHost string) string {
+	host := strings.TrimSpace(flagHost)
+	if host == "" {
+		host = strings.TrimSpace(os.Getenv("TDX_AGENT_HOST"))
+	}
+	if host == "" && runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/local/bin/prlctl", "list", "-a", "-f").Output(); err == nil {
+			ipRe := regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.Contains(line, "running") {
+					if m := ipRe.FindStringSubmatch(line); len(m) == 2 {
+						host = m[1]
+						break
+					}
+				}
+			}
+		}
+	}
+	if host == "" {
+		return ""
+	}
+	if strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "https://") {
+		return strings.TrimRight(host, "/")
+	}
+	if strings.Contains(host, ":") {
+		return "http://" + host
+	}
+	return "http://" + host + ":19876"
+}
+
+func toTdxKey(code string) string {
+	c := strings.TrimSpace(code)
+	if len(c) == 7 && (c[0] == '0' || c[0] == '1' || c[0] == '2') {
+		return c
+	}
+	if len(c) != 6 {
+		return ""
+	}
+	switch c[0] {
+	case '6', '5':
+		return "1" + c
+	case '8', '4', '9':
+		return "2" + c
+	default:
+		return "0" + c
+	}
 }
 
 func refreshNoticesCache() {
@@ -61,7 +127,8 @@ func refreshLimitUpCache() {
 	cacheMu.Lock()
 	cachedLimitUp = res
 	cacheMu.Unlock()
-	log.Printf("[limit-up] refreshed: %d stocks, %d plates (%s)", res.Count, len(res.Plates), res.TradeDate)
+	log.Printf("[limit-up] refreshed: %d ZT / %d ZB / %d DT (seal %.1f%%, %s)",
+		res.Stats.LimitUpCount, res.Stats.BrokenCount, res.Stats.LimitDownCount, res.Stats.SealRate, res.TradeDate)
 }
 
 func startBackgroundRefresh() {
@@ -74,8 +141,13 @@ func startBackgroundRefresh() {
 	}()
 	go func() {
 		refreshLimitUpCache()
-		t := time.NewTicker(45 * time.Second)
-		for range t.C {
+		loc := chinaLoc()
+		for {
+			wait := 120 * time.Second
+			if isTradingTime(time.Now().In(loc)) {
+				wait = 15 * time.Second
+			}
+			time.Sleep(wait)
 			refreshLimitUpCache()
 		}
 	}()
@@ -93,6 +165,10 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	cacheMu.RUnlock()
 
+	tdxAgentMu.RLock()
+	agentBase := tdxAgentBase
+	tdxAgentMu.RUnlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
 		"service":             "tdx-hub",
@@ -102,11 +178,14 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		"notices_updated_at":  nUpd,
 		"limit_up_count":      lCnt,
 		"limit_up_updated_at": lUpd,
+		"tdx_agent_ready":     agentBase != "",
+		"tdx_agent_base":      agentBase,
 		"endpoints": []string{
 			"GET /",
 			"GET /health",
 			"GET /api/notices?days=7&keywords=严重异常波动,停牌核查&refresh=0",
 			"GET /api/limit-up?refresh=0",
+			"GET /api/switch?code=000158",
 		},
 	})
 }
@@ -172,6 +251,49 @@ func handleLimitUp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func handleSwitch(w http.ResponseWriter, r *http.Request) {
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		code = r.URL.Query().Get("key")
+	}
+	key := toTdxKey(code)
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "err": "invalid code/key"})
+		return
+	}
+
+	tdxAgentMu.RLock()
+	base := tdxAgentBase
+	tdxAgentMu.RUnlock()
+	if base == "" {
+		// Retry lazy detection on macOS in case Parallels VM started after tdx-hub
+		if detected := detectTdxAgentBase(""); detected != "" {
+			tdxAgentMu.Lock()
+			tdxAgentBase = detected
+			tdxAgentMu.Unlock()
+			base = detected
+		}
+	}
+	if base == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "err": "tdx-agent not configured"})
+		return
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("%s/switch?key=%s", base, key))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "err": err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   resp.StatusCode == http.StatusOK,
+		"key":  key,
+		"resp": strings.TrimSpace(string(body)),
+	})
+}
+
 func handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -183,7 +305,13 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18900", "HTTP listen address")
+	agentFlag := flag.String("tdx-agent", "", "Optional tdx-agent host or URL (auto-detects Parallels VM on macOS)")
 	flag.Parse()
+
+	if base := detectTdxAgentBase(*agentFlag); base != "" {
+		tdxAgentBase = base
+		log.Printf("[tdx-agent] linked: %s", base)
+	}
 
 	startBackgroundRefresh()
 
@@ -192,6 +320,7 @@ func main() {
 	mux.HandleFunc("/health", handleHealth)
 	mux.HandleFunc("/api/notices", handleNotices)
 	mux.HandleFunc("/api/limit-up", handleLimitUp)
+	mux.HandleFunc("/api/switch", handleSwitch)
 
 	log.Printf("tdx-hub v%s listening on %s", hubVersion, *addr)
 	log.Fatal(http.ListenAndServe(*addr, mux))

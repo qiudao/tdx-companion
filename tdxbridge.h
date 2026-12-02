@@ -16,6 +16,40 @@ struct PeerQuote {
     int tradeDate = 0;   // YYYYMMDD from Tencent quote
 };
 
+struct LimitUpItem {
+    QString key;          // 7-char TDX key, e.g. 0000158
+    QString code;         // 6-char code
+    QString name;
+    QString boardLabel;   // 首板 / 5板 / 11天6板
+    int lbc = 1;
+    double price = 0.0;
+    double pct = 0.0;
+    double amountYi = 0.0;
+    double fundYi = 0.0;
+    double fundDeltaPct = 0.0;
+    QString sealAlert;    // "drop" | "surge" | ""
+    QString firstTime;    // HH:MM:SS
+    int zbc = 0;          // 炸板次数 or 连续跌停天数
+    QString plate;
+    QString reason;
+};
+
+struct LimitUpSnapshot {
+    QString updatedAt;
+    QString tradeDate;
+    int ztCount = 0;
+    int zbCount = 0;
+    int dtCount = 0;
+    double sealRate = 0.0;
+    int maxLbc = 0;
+    double totalAmtYi = 0.0;
+    bool fromHub = false;
+    QStringList topPlates; // "题材名 (N)"
+    QVector<LimitUpItem> ztList;
+    QVector<LimitUpItem> zbList;
+    QVector<LimitUpItem> dtList;
+};
+
 class TdxBridge : public QObject {
     Q_OBJECT
 public:
@@ -47,13 +81,19 @@ public:
     // Fetch live quotes for a list of 7-char stock keys
     void fetchQuotes(const QStringList &keys, int requestToken);
 
+    // Fetch real-time limit-up / broken / limit-down snapshot (prefers local tdx-hub, falls back to Eastmoney)
+    void fetchLimitUpSnapshot(const QString &hubUrl = QStringLiteral("http://127.0.0.1:18900/api/limit-up"));
+
 signals:
     void activeStockDetected(const QString &stockKey, const QString &stockName);
     void viewStateChanged(bool isKlineView, const QString &viewLabel, const QString &rawBracket);
     void quotesBatchReady(int requestToken, const QMap<QString, PeerQuote> &quotes);
+    void limitUpSnapshotReady(const LimitUpSnapshot &snap);
     void statusMessage(const QString &msg);
 
 private:
+    void fetchLimitUpFallbackEastmoney();
+    static QString codeToTdxKey(const QString &code);
     bool detectVmIp();
     bool syncFilesViaHttp(const QString &cacheDir, QString &errMsg);
     void pollAgentStatus();

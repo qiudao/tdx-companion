@@ -29,6 +29,8 @@ protected:
 private slots:
     void onActiveStockDetected(const QString &stockKey, const QString &stockName);
     void onQuotesBatchReady(int requestToken, const QMap<QString, PeerQuote> &quotes);
+    void onLimitUpSnapshotReady(const LimitUpSnapshot &snap);
+    void onToggleLimitUpMode(bool checked);
     void onRefreshPeers();
     void onForceSyncCache();
     void onToggleAlwaysOnTop(bool checked);
@@ -44,18 +46,25 @@ private:
     void updateViewStateLabel();
     void displayCategory(const QString &category);
     void rebuildPeerTable();
+    void rebuildLimitUpTable();
     void switchToPeer(const QString &peerKey);
 
     TdxBridge *m_bridge = nullptr;
     HudOverlay *m_hud = nullptr;
     MacForegroundWatcher *m_fgWatcher = nullptr;
     QTimer *m_autoTimer = nullptr;
+    QTimer *m_limitUpTimer = nullptr;
 
     QString m_activeStockKey;
     QString m_selfSwitchedKey;
     QString m_curCategory;
     int m_quoteReqToken = 0;
     QMap<QString, PeerQuote> m_peerQuotes;
+
+    bool m_limitUpMode = false;
+    QString m_limitUpPool = "zt"; // "zt" | "zb" | "dt"
+    QString m_limitUpPlateFilter; // empty = all plates
+    LimitUpSnapshot m_limitUpSnap;
 
     bool m_followEnabled = true;
     bool m_lockCategory = false;
@@ -84,5 +93,6 @@ private:
     QPushButton *m_btnAuto = nullptr;
     QPushButton *m_btnFrameless = nullptr;
     QPushButton *m_btnHud = nullptr;
+    QPushButton *m_btnLimitUp = nullptr;
     QTableWidget *m_peerTable = nullptr;
 };

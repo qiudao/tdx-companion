@@ -2,7 +2,7 @@ QT_VERSION := $(shell if [ -d "$(HOME)/Qt/6.10.2/macos" ]; then echo "6.10.2"; e
 QT_PATH := $(HOME)/Qt/$(QT_VERSION)/macos
 CMAKE := $(HOME)/Qt/Tools/CMake/CMake.app/Contents/bin/cmake
 
-.PHONY: all configure build run clean cli cli-install trade-agent hub-deploy
+.PHONY: all configure build run clean cli cli-install trade-agent hub-local hub-run hub-deploy
 
 all: build
 
@@ -30,6 +30,12 @@ vision-ocr:
 	swiftc -O tools/vision-ocr/main.swift -o tools/vision-ocr/vision-ocr -framework Vision -framework AppKit
 	mkdir -p "$(HOME)/.local/bin"
 	install -m 755 tools/vision-ocr/vision-ocr "$(HOME)/.local/bin/vision-ocr"
+
+hub-local:
+	cd tools/tdx-hub && go build -ldflags="-s -w" -o tdx-hub .
+
+hub-run: hub-local
+	./tools/tdx-hub/tdx-hub
 
 hub-deploy:
 	cd tools/tdx-hub && GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o tdx-hub-linux-amd64 .

@@ -6,10 +6,14 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QDateTime>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QUrl>
+#include <algorithm>
+#include <cmath>
 #include <iconv.h>
 
 TdxBridge::TdxBridge(QObject *parent)
@@ -419,4 +423,184 @@ void TdxBridge::fetchQuotes(const QStringList &keys, int requestToken) {
             if (!out.isEmpty()) emit quotesBatchReady(requestToken, out);
         });
     }
+}
+
+QString TdxBridge::codeToTdxKey(const QString &code) {
+    const QString c = code.trimmed();
+    if (c.size() == 7 && (c[0] == '0' || c[0] == '1' || c[0] == '2')) return c;
+    if (c.size() != 6) return {};
+    if (c[0] == '6' || c[0] == '5') return "1" + c;
+    if (c[0] == '8' || c[0] == '4' || c[0] == '9') return "2" + c;
+    return "0" + c;
+}
+
+void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
+    QNetworkRequest req{QUrl(hubUrl)};
+    req.setTransferTimeout(2500);
+    req.setRawHeader("User-Agent", "tdx-companion");
+    QNetworkReply *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const auto err = reply->error();
+        const QByteArray raw = reply->readAll();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError || raw.isEmpty()) {
+            fetchLimitUpFallbackEastmoney();
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (!doc.isObject()) {
+            fetchLimitUpFallbackEastmoney();
+            return;
+        }
+        const QJsonObject root = doc.object();
+        const QJsonObject stats = root.value("stats").toObject();
+        const QJsonObject market = root.value("market").toObject();
+
+        LimitUpSnapshot snap;
+        snap.fromHub = true;
+        snap.updatedAt = root.value("updated_at").toString();
+        snap.tradeDate = root.value("trade_date").toString();
+        snap.ztCount = stats.value("limit_up_count").toInt(root.value("count").toInt());
+        snap.zbCount = stats.value("broken_count").toInt();
+        snap.dtCount = stats.value("limit_down_count").toInt();
+        snap.sealRate = stats.value("seal_rate").toDouble();
+        snap.maxLbc = stats.value("max_lbc").toInt();
+        snap.totalAmtYi = market.value("total_amount_yi").toDouble();
+
+        for (const QJsonValue &pv : root.value("plates").toArray()) {
+            const QJsonObject po = pv.toObject();
+            const QString pname = po.value("name").toString();
+            const int cnt = po.value("count").toInt();
+            if (!pname.isEmpty() && cnt > 0) {
+                snap.topPlates.append(QString("%1 (%2)").arg(pname).arg(cnt));
+            }
+        }
+
+        for (const QJsonValue &sv : root.value("stocks").toArray()) {
+            const QJsonObject o = sv.toObject();
+            LimitUpItem it;
+            it.code = o.value("code").toString();
+            it.key = codeToTdxKey(it.code);
+            it.name = o.value("name").toString();
+            it.boardLabel = o.value("board_label").toString();
+            it.lbc = o.value("lbc").toInt(1);
+            it.price = o.value("price").toDouble();
+            it.pct = o.value("pct").toDouble();
+            it.amountYi = o.value("amount_yi").toDouble();
+            it.fundYi = o.value("fund_yi").toDouble();
+            it.fundDeltaPct = o.value("fund_delta_pct").toDouble();
+            it.sealAlert = o.value("seal_alert").toString();
+            it.firstTime = o.value("first_time").toString();
+            it.zbc = o.value("zbc").toInt();
+            it.plate = o.value("primary_plate").toString();
+            it.reason = o.value("reason").toString();
+            if (!it.key.isEmpty()) snap.ztList.append(it);
+        }
+        for (const QJsonValue &sv : root.value("broken_stocks").toArray()) {
+            const QJsonObject o = sv.toObject();
+            LimitUpItem it;
+            it.code = o.value("code").toString();
+            it.key = codeToTdxKey(it.code);
+            it.name = o.value("name").toString();
+            it.price = o.value("price").toDouble();
+            it.pct = o.value("pct").toDouble();
+            it.amountYi = o.value("amount_yi").toDouble();
+            it.zbc = o.value("zbc").toInt();
+            it.firstTime = o.value("first_time").toString();
+            it.plate = o.value("plate").toString();
+            if (!it.key.isEmpty()) snap.zbList.append(it);
+        }
+        for (const QJsonValue &sv : root.value("limit_down_stocks").toArray()) {
+            const QJsonObject o = sv.toObject();
+            LimitUpItem it;
+            it.code = o.value("code").toString();
+            it.key = codeToTdxKey(it.code);
+            it.name = o.value("name").toString();
+            it.price = o.value("price").toDouble();
+            it.pct = o.value("pct").toDouble();
+            it.amountYi = o.value("amount_yi").toDouble();
+            it.fundYi = o.value("fund_yi").toDouble();
+            it.zbc = o.value("days").toInt(1);
+            it.plate = o.value("plate").toString();
+            if (!it.key.isEmpty()) snap.dtList.append(it);
+        }
+        emit limitUpSnapshotReady(snap);
+    });
+}
+
+void TdxBridge::fetchLimitUpFallbackEastmoney() {
+    const QString dStr = QDate::currentDate().toString("yyyyMMdd");
+    const QString ztUrl = QString(
+        "https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989"
+        "&dpt=wz.ztzt&Pageindex=0&pagesize=300&sort=fbt:asc&date=%1").arg(dStr);
+
+    QNetworkRequest req{QUrl(ztUrl)};
+    req.setTransferTimeout(6000);
+    req.setRawHeader("User-Agent", "Mozilla/5.0");
+    req.setRawHeader("Referer", "https://quote.eastmoney.com/");
+    QNetworkReply *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, dStr]() {
+        const QByteArray raw = reply->readAll();
+        reply->deleteLater();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (!doc.isObject()) return;
+
+        const QJsonObject data = doc.object().value("data").toObject();
+        const QJsonArray pool = data.value("pool").toArray();
+
+        LimitUpSnapshot snap;
+        snap.fromHub = false;
+        snap.updatedAt = QDateTime::currentDateTime().toString("HH:mm:ss");
+        snap.tradeDate = data.value("qdate").toInt() > 0
+            ? QString::number(data.value("qdate").toInt()) : dStr;
+
+        QMap<QString, int> plateCnt;
+        auto fmtTime = [](int v) -> QString {
+            if (v <= 0) return "--";
+            QString s = QString("%1").arg(v, 6, 10, QChar('0'));
+            return s.mid(0, 2) + ":" + s.mid(2, 2) + ":" + s.mid(4, 2);
+        };
+
+        for (const QJsonValue &v : pool) {
+            const QJsonObject o = v.toObject();
+            LimitUpItem it;
+            it.code = o.value("c").toString();
+            it.key = codeToTdxKey(it.code);
+            it.name = o.value("n").toString().trimmed();
+            it.lbc = qMax(1, o.value("lbc").toInt(1));
+            const QJsonObject zttj = o.value("zttj").toObject();
+            const int days = zttj.value("days").toInt();
+            const int ct = zttj.value("ct").toInt();
+            it.boardLabel = it.lbc >= 2 ? QString("%1板").arg(it.lbc) : QStringLiteral("首板");
+            if (days > it.lbc && ct > it.lbc) {
+                it.boardLabel = QString("%1天%2板").arg(days).arg(ct);
+            }
+            it.price = o.value("p").toDouble() / 1000.0;
+            it.pct = o.value("zdp").toDouble();
+            it.amountYi = o.value("amount").toDouble() / 1e8;
+            it.fundYi = o.value("fund").toDouble() / 1e8;
+            it.firstTime = fmtTime(o.value("fbt").toInt());
+            it.zbc = o.value("zbc").toInt();
+            it.plate = o.value("hybk").toString();
+            if (it.plate.isEmpty()) it.plate = QStringLiteral("其他");
+            it.reason = QStringLiteral("东财直连（启动本地 tdx-hub 可显示选股宝题材原因与炸板/跌停池）");
+            if (!it.key.isEmpty()) {
+                snap.ztList.append(it);
+                plateCnt[it.plate]++;
+                if (it.lbc > snap.maxLbc) snap.maxLbc = it.lbc;
+            }
+        }
+        std::sort(snap.ztList.begin(), snap.ztList.end(), [](const LimitUpItem &a, const LimitUpItem &b) {
+            if (a.lbc != b.lbc) return a.lbc > b.lbc;
+            return a.fundYi > b.fundYi;
+        });
+
+        QVector<QPair<QString, int>> pvec;
+        for (auto it = plateCnt.begin(); it != plateCnt.end(); ++it) pvec.append({it.key(), it.value()});
+        std::sort(pvec.begin(), pvec.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+        for (const auto &p : pvec) snap.topPlates.append(QString("%1 (%2)").arg(p.first).arg(p.second));
+
+        snap.ztCount = snap.ztList.size();
+        emit limitUpSnapshotReady(snap);
+    });
 }

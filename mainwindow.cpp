@@ -13,7 +13,8 @@
 #include <algorithm>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_autoTimer(new QTimer(this)) {
+    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_autoTimer(new QTimer(this)),
+      m_limitUpTimer(new QTimer(this)) {
     setWindowTitle("通达信同类自选");
     setupUi();
     applyTdxClassicTheme();
@@ -31,12 +32,23 @@ MainWindow::MainWindow(QWidget *parent)
         syncVisibilityWithTdxForeground();
     });
     connect(m_bridge, &TdxBridge::quotesBatchReady, this, &MainWindow::onQuotesBatchReady);
+    connect(m_bridge, &TdxBridge::limitUpSnapshotReady, this, &MainWindow::onLimitUpSnapshotReady);
     connect(m_bridge, &TdxBridge::statusMessage, this, [this](const QString &msg) {
         m_statusLbl->setText(msg);
     });
 
     m_autoTimer->setInterval(5000);
     connect(m_autoTimer, &QTimer::timeout, this, &MainWindow::onRefreshPeers);
+
+    m_limitUpTimer->setInterval(15000);
+    connect(m_limitUpTimer, &QTimer::timeout, this, [this]() {
+        if (m_limitUpMode) m_bridge->fetchLimitUpSnapshot();
+    });
+
+    auto *scLimitUp = new QShortcut(QKeySequence("Ctrl+L"), this);
+    connect(scLimitUp, &QShortcut::activated, this, [this]() {
+        m_btnLimitUp->setChecked(!m_btnLimitUp->isChecked());
+    });
 
     // Cmd+B shortcut toggles Frameless Embedded Mode (Scheme 1 <-> Scheme 2)
     auto *scFrameless = new QShortcut(QKeySequence("Ctrl+B"), this);
@@ -158,9 +170,21 @@ void MainWindow::setupUi() {
     m_btnHud->setToolTip("全屏透明穿透抬头显示 (⌘U 开关 · ⌘⇧U 调透明度)");
     connect(m_btnHud, &QPushButton::toggled, this, &MainWindow::onToggleHud);
 
+    m_btnLimitUp = new QPushButton("板");
+    m_btnLimitUp->setCheckable(true);
+    m_btnLimitUp->setToolTip("切换实时涨停/炸板/跌停分析 (⌘L · 右键选池/题材)");
+    connect(m_btnLimitUp, &QPushButton::toggled, this, &MainWindow::onToggleLimitUpMode);
+
     auto *btnSync = new QPushButton("刷");
-    btnSync->setToolTip("重新同步通达信自选股");
-    connect(btnSync, &QPushButton::clicked, this, &MainWindow::onForceSyncCache);
+    btnSync->setToolTip("重新同步通达信自选股 / 刷新涨停");
+    connect(btnSync, &QPushButton::clicked, this, [this]() {
+        if (m_limitUpMode) {
+            m_statusLbl->setText("刷新实时涨停中...");
+            m_bridge->fetchLimitUpSnapshot();
+        } else {
+            onForceSyncCache();
+        }
+    });
 
     ctrlRow->addWidget(m_btnFollow);
     ctrlRow->addWidget(m_btnLock);
@@ -168,6 +192,7 @@ void MainWindow::setupUi() {
     ctrlRow->addWidget(m_btnAuto);
     ctrlRow->addWidget(m_btnFrameless);
     ctrlRow->addWidget(m_btnHud);
+    ctrlRow->addWidget(m_btnLimitUp);
     ctrlRow->addWidget(btnSync);
     root->addWidget(ctrlBar);
 
@@ -450,6 +475,12 @@ void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &s
     m_activeStockKey = stockKey;
     m_stockTitleLbl->setText(QString("%1 %2").arg(stockName, stockKey.mid(1)));
 
+    if (m_limitUpMode) {
+        if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
+        rebuildLimitUpTable();
+        return;
+    }
+
     if (m_lockCategory || !m_followEnabled || stockKey == m_selfSwitchedKey) {
         if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
         rebuildPeerTable();
@@ -639,20 +670,236 @@ void MainWindow::rebuildPeerTable() {
     }
 }
 
+void MainWindow::onToggleLimitUpMode(bool checked) {
+    m_limitUpMode = checked;
+    if (checked) {
+        m_limitUpTimer->start();
+        m_statusLbl->setText("加载实时涨停池...");
+        m_bridge->fetchLimitUpSnapshot();
+        rebuildLimitUpTable();
+    } else {
+        m_limitUpTimer->stop();
+        m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
+        m_peerTable->setColumnWidth(1, 46);
+        m_peerTable->setColumnWidth(2, 52);
+        m_peerTable->setColumnWidth(3, 44);
+        if (!m_curCategory.isEmpty()) {
+            m_categoryLbl->setText(QString("[%1]").arg(m_curCategory));
+            rebuildPeerTable();
+        } else if (!m_activeStockKey.isEmpty()) {
+            displayCategory(m_bridge->categoryForStock(m_activeStockKey));
+        }
+    }
+}
+
+void MainWindow::onLimitUpSnapshotReady(const LimitUpSnapshot &snap) {
+    m_limitUpSnap = snap;
+    if (!m_limitUpMode) return;
+    rebuildLimitUpTable();
+    const QString src = snap.fromHub ? "tdx-hub" : "东财直连";
+    const QString t = snap.updatedAt.size() > 8 ? snap.updatedAt.right(8) : snap.updatedAt;
+    m_statusLbl->setText(QString("%1 · %2 · 右键选池/题材").arg(src, t));
+}
+
+void MainWindow::rebuildLimitUpTable() {
+    if (!m_limitUpMode) return;
+
+    const auto &s = m_limitUpSnap;
+    QString poolTag = "涨停";
+    if (m_limitUpPool == "zb") poolTag = "炸板";
+    else if (m_limitUpPool == "dt") poolTag = "跌停";
+    if (m_limitUpPool == "zt" && !m_limitUpPlateFilter.isEmpty()) {
+        poolTag = m_limitUpPlateFilter.left(6);
+    }
+    m_categoryLbl->setText(QString("[%1]").arg(poolTag));
+
+    const QString srCol = s.sealRate >= 70.0 ? "#FF3232" : (s.sealRate < 55.0 && s.sealRate > 0 ? "#00E600" : "#FFD700");
+    if (s.fromHub) {
+        m_statLbl->setText(
+            QString("<span style='color:#FF3232'>板%1</span> <span style='color:#FF9800'>炸%2</span> "
+                    "<span style='color:#00E600'>跌%3</span> <span style='color:%4'>封%5%</span> 高%6")
+                .arg(s.ztCount).arg(s.zbCount).arg(s.dtCount)
+                .arg(srCol).arg(s.sealRate, 0, 'f', 0).arg(s.maxLbc));
+    } else {
+        m_statLbl->setText(
+            QString("<span style='color:#FF3232'>涨停%1</span>  最高%2板  <span style='color:#888'>东财直连</span>")
+                .arg(s.ztCount).arg(s.maxLbc));
+    }
+
+    QVector<LimitUpItem> rows;
+    if (m_limitUpPool == "zb") {
+        rows = s.zbList;
+        m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额(亿)", "炸次"});
+    } else if (m_limitUpPool == "dt") {
+        rows = s.dtList;
+        m_peerTable->setHorizontalHeaderLabels({"名称", "封跌", "额(亿)", "连跌"});
+    } else {
+        m_peerTable->setHorizontalHeaderLabels({"名称", "板/封", "额(亿)", "首封"});
+        for (const auto &it : s.ztList) {
+            if (!m_limitUpPlateFilter.isEmpty() && it.plate != m_limitUpPlateFilter) continue;
+            rows.append(it);
+        }
+    }
+    m_peerTable->setColumnWidth(1, 52);
+    m_peerTable->setColumnWidth(2, 42);
+    m_peerTable->setColumnWidth(3, 44);
+
+    QSignalBlocker blocker(m_peerTable);
+    m_peerTable->setRowCount(rows.size());
+    int activeRow = -1;
+
+    for (int i = 0; i < rows.size(); ++i) {
+        const auto &it = rows[i];
+        const bool isActive = (it.key == m_activeStockKey);
+        if (isActive) activeRow = i;
+
+        QString dispName = (isActive ? "▸" : "") + it.name;
+        QColor nameCol("#FFFF00");
+        if (m_limitUpPool == "zt") {
+            if (it.sealAlert == "drop") {
+                dispName += "↓";
+                nameCol = QColor("#FF5252");
+            } else if (it.lbc >= 3) {
+                nameCol = QColor("#FF6E40");
+            }
+        }
+        auto *c0 = new QTableWidgetItem(dispName);
+        c0->setData(Qt::UserRole, it.key);
+        c0->setForeground(nameCol);
+
+        QString tip = QString("%1 (%2)\n题材: %3").arg(it.name, it.code, it.plate);
+        if (m_limitUpPool == "zt") {
+            tip += QString("\n连板: %1 | 封单: %2亿 | 成交: %3亿 | 炸%4次")
+                .arg(it.boardLabel).arg(it.fundYi, 0, 'f', 2).arg(it.amountYi, 0, 'f', 2).arg(it.zbc);
+            if (it.sealAlert == "drop") {
+                tip += QString("\n[预警] 封单骤降 %1%").arg(it.fundDeltaPct, 0, 'f', 1);
+            } else if (it.sealAlert == "surge") {
+                tip += QString("\n[异动] 封单激增 +%1%").arg(it.fundDeltaPct, 0, 'f', 1);
+            }
+            if (!it.reason.isEmpty()) tip += "\n原因: " + it.reason;
+        }
+        c0->setToolTip(tip);
+
+        QTableWidgetItem *c1 = nullptr;
+        QTableWidgetItem *c2 = nullptr;
+        QTableWidgetItem *c3 = nullptr;
+
+        if (m_limitUpPool == "zb") {
+            c1 = new QTableWidgetItem(QString("%1%2%").arg(it.pct > 0 ? "+" : "").arg(it.pct, 0, 'f', 1));
+            c1->setForeground(it.pct >= 0 ? QColor("#FF3232") : QColor("#00E600"));
+            c2 = new QTableWidgetItem(QString::number(it.amountYi, 'f', it.amountYi >= 10 ? 1 : 2));
+            c2->setForeground(QColor("#00FFFF"));
+            c3 = new QTableWidgetItem(QString("%1次").arg(it.zbc));
+            c3->setForeground(QColor("#FF9800"));
+        } else if (m_limitUpPool == "dt") {
+            c1 = new QTableWidgetItem(QString("%1亿").arg(it.fundYi, 0, 'f', it.fundYi >= 10 ? 1 : 2));
+            c1->setForeground(QColor("#00E600"));
+            c2 = new QTableWidgetItem(QString::number(it.amountYi, 'f', it.amountYi >= 10 ? 1 : 2));
+            c2->setForeground(QColor("#00FFFF"));
+            c3 = new QTableWidgetItem(QString("%1天").arg(it.zbc));
+            c3->setForeground(QColor("#00E600"));
+        } else {
+            const QString bStr = it.lbc >= 2 ? QString("%1B").arg(it.lbc) : "1B";
+            const QString fStr = it.fundYi >= 10.0 ? QString::number(it.fundYi, 'f', 0) : QString::number(it.fundYi, 'f', 1);
+            c1 = new QTableWidgetItem(QString("%1 %2").arg(bStr, fStr));
+            c1->setForeground(it.lbc >= 3 ? QColor("#FFFF00") : (it.lbc == 2 ? QColor("#FF9800") : QColor("#FF3232")));
+            if (it.sealAlert == "drop") {
+                c1->setBackground(QColor("#5A1A00"));
+            } else if (it.lbc >= 3) {
+                c1->setBackground(QColor("#550000"));
+            }
+            c2 = new QTableWidgetItem(it.amountYi > 0 ? QString::number(it.amountYi, 'f', it.amountYi >= 10 ? 1 : 2) : "--");
+            c2->setForeground(it.amountYi >= 10.0 ? QColor("#00FFFF") : QColor("#66B8B8"));
+            c3 = new QTableWidgetItem(it.firstTime.left(5));
+            c3->setForeground(it.firstTime.startsWith("09:25") ? QColor("#FFD700") : QColor("#B0B0B0"));
+        }
+
+        c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c3->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        if (isActive) {
+            QFont f = c0->font(); f.setBold(true);
+            c0->setFont(f);
+            c0->setBackground(QColor("#000078"));
+            c1->setBackground(QColor("#000078"));
+            c2->setBackground(QColor("#000078"));
+            c3->setBackground(QColor("#000078"));
+        }
+
+        m_peerTable->setItem(i, 0, c0);
+        m_peerTable->setItem(i, 1, c1);
+        m_peerTable->setItem(i, 2, c2);
+        m_peerTable->setItem(i, 3, c3);
+    }
+
+    if (activeRow >= 0) m_peerTable->selectRow(activeRow);
+}
+
 void MainWindow::switchToPeer(const QString &peerKey) {
     if (peerKey.isEmpty()) return;
     m_selfSwitchedKey = peerKey;
     m_activeStockKey = peerKey;
-    m_stockTitleLbl->setText(QString("%1 %2").arg(m_bridge->stockName(peerKey), peerKey.mid(1)));
+    QString nm = m_bridge->stockName(peerKey);
+    if (nm.isEmpty() && m_limitUpMode) {
+        for (const auto &it : m_limitUpSnap.ztList) { if (it.key == peerKey) { nm = it.name; break; } }
+        if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.zbList) { if (it.key == peerKey) { nm = it.name; break; } }
+        if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.dtList) { if (it.key == peerKey) { nm = it.name; break; } }
+    }
+    m_stockTitleLbl->setText(QString("%1 %2").arg(nm, peerKey.mid(1)));
     m_bridge->switchTdxStock(peerKey);
-    rebuildPeerTable();
+    if (m_limitUpMode) {
+        if (m_hud) {
+            m_hud->setAgentVmIp(m_bridge->vmIp());
+            m_hud->requestDeviations({peerKey});
+        }
+        rebuildLimitUpTable();
+    } else {
+        rebuildPeerTable();
+    }
 }
 
 void MainWindow::onTableContextMenu(const QPoint &pos) {
     int row = m_peerTable->rowAt(pos.y());
     QMenu menu(this);
 
-    if (row >= 0) {
+    if (m_limitUpMode) {
+        QAction *aZt = menu.addAction(QString("涨停池 (%1)").arg(m_limitUpSnap.ztCount), [this]() {
+            m_limitUpPool = "zt"; m_limitUpPlateFilter.clear(); rebuildLimitUpTable();
+        });
+        aZt->setCheckable(true); aZt->setChecked(m_limitUpPool == "zt" && m_limitUpPlateFilter.isEmpty());
+
+        QAction *aZb = menu.addAction(QString("炸板池 (%1)").arg(m_limitUpSnap.zbCount), [this]() {
+            m_limitUpPool = "zb"; rebuildLimitUpTable();
+        });
+        aZb->setCheckable(true); aZb->setChecked(m_limitUpPool == "zb");
+
+        QAction *aDt = menu.addAction(QString("跌停池 (%1)").arg(m_limitUpSnap.dtCount), [this]() {
+            m_limitUpPool = "dt"; rebuildLimitUpTable();
+        });
+        aDt->setCheckable(true); aDt->setChecked(m_limitUpPool == "dt");
+
+        if (!m_limitUpSnap.topPlates.isEmpty()) {
+            QMenu *pm = menu.addMenu("按主线题材筛选");
+            QAction *allAct = pm->addAction("全部题材", [this]() {
+                m_limitUpPool = "zt"; m_limitUpPlateFilter.clear(); rebuildLimitUpTable();
+            });
+            allAct->setCheckable(true); allAct->setChecked(m_limitUpPlateFilter.isEmpty());
+            pm->addSeparator();
+            const int lim = qMin(15, m_limitUpSnap.topPlates.size());
+            for (int i = 0; i < lim; ++i) {
+                const QString label = m_limitUpSnap.topPlates[i];
+                const int lp = label.lastIndexOf(" (");
+                const QString pname = lp > 0 ? label.left(lp) : label;
+                QAction *pa = pm->addAction(label, [this, pname]() {
+                    m_limitUpPool = "zt"; m_limitUpPlateFilter = pname; rebuildLimitUpTable();
+                });
+                pa->setCheckable(true); pa->setChecked(m_limitUpPool == "zt" && m_limitUpPlateFilter == pname);
+            }
+        }
+        menu.addAction("立即刷新涨停数据", [this]() { m_bridge->fetchLimitUpSnapshot(); });
+        menu.addSeparator();
+    } else if (row >= 0) {
         if (auto *it = m_peerTable->item(row, 0)) {
             const QString key = it->data(Qt::UserRole).toString();
             QMenu *catMenu = menu.addMenu("调整所属分类");
