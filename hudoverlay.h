@@ -108,9 +108,12 @@ protected:
 private:
     QString dbPath() const;
     static QString toTencentSymbol(const QString &key);
+    static QString toEastmoneySecid(const QString &key);
     void fetchIndexBarsIfNeeded();
     void fetchLiveIndexQuotes();
     void fetchStockBarsForDeviation(const QString &stockKey);
+    void fetchEastmoneyBarsForKey(const QString &key, bool isIndex);
+    void backfillStaleCachedStocks();
     void recomputePendingStocks();
     void recomputeCachedStocks(const QStringList &keys);
     DeviationInfo computeDeviation(const QString &stockKey, const QVector<DailyBarLite> &stkBars) const;
@@ -131,7 +134,9 @@ private:
     QMap<QString, QVector<DailyBarLite>> m_stockBarsCache;
     QMap<QString, DeviationInfo> m_devCache;
     QSet<QString> m_inFlight;
+    QSet<QString> m_emBackfillInFlight;
     QSet<QString> m_pendingCompute;
+    int m_prevTradeDate = 0; // latest completed trading date from Eastmoney index bars
     bool m_liveIndexInFlight = false;
     qint64 m_lastLiveIndexMs = 0;
 };
