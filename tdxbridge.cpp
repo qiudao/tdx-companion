@@ -489,6 +489,7 @@ void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
             it.amountYi = o.value("amount_yi").toDouble();
             it.fundYi = o.value("fund_yi").toDouble();
             it.fundDeltaPct = o.value("fund_delta_pct").toDouble();
+            it.hs = o.value("hs").toDouble();
             it.sealAlert = o.value("seal_alert").toString();
             it.firstTime = o.value("first_time").toString();
             it.zbc = o.value("zbc").toInt();
@@ -579,6 +580,7 @@ void TdxBridge::fetchLimitUpFallbackEastmoney() {
             it.pct = o.value("zdp").toDouble();
             it.amountYi = o.value("amount").toDouble() / 1e8;
             it.fundYi = o.value("fund").toDouble() / 1e8;
+            it.hs = o.value("hs").toDouble();
             it.firstTime = fmtTime(o.value("fbt").toInt());
             it.zbc = o.value("zbc").toInt();
             it.plate = o.value("hybk").toString();

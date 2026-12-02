@@ -47,6 +47,9 @@ private:
     void displayCategory(const QString &category);
     void rebuildPeerTable();
     void rebuildLimitUpTable();
+    void updateLimitUpReasonBar(const QString &stockKey);
+    void setLimitUpView(const QString &view);
+    void applyLimitUpWidth(bool expand);
     void switchToPeer(const QString &peerKey);
 
     TdxBridge *m_bridge = nullptr;
@@ -62,8 +65,9 @@ private:
     QMap<QString, PeerQuote> m_peerQuotes;
 
     bool m_limitUpMode = false;
-    QString m_limitUpPool = "zt"; // "zt" | "zb" | "dt"
-    QString m_limitUpPlateFilter; // empty = all plates
+    QString m_limitUpPool = "plate"; // "plate" | "lbc" | "zb" | "dt"
+    QString m_limitUpPlateFilter;    // empty = all plates
+    int m_savedNormalWidth = 220;
     LimitUpSnapshot m_limitUpSnap;
 
     bool m_followEnabled = true;
@@ -94,5 +98,11 @@ private:
     QPushButton *m_btnFrameless = nullptr;
     QPushButton *m_btnHud = nullptr;
     QPushButton *m_btnLimitUp = nullptr;
+    QWidget *m_limitUpBar = nullptr;
+    QPushButton *m_btnLuPlate = nullptr;
+    QPushButton *m_btnLuLbc = nullptr;
+    QPushButton *m_btnLuZb = nullptr;
+    QPushButton *m_btnLuDt = nullptr;
+    QLabel *m_reasonBar = nullptr;
     QTableWidget *m_peerTable = nullptr;
 };

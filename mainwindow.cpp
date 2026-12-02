@@ -201,6 +201,32 @@ void MainWindow::setupUi() {
     m_statLbl->setObjectName("tdxStatBar");
     root->addWidget(m_statLbl);
 
+    // 3b. Limit-Up Quick Sub-view Bar (Scheme 2: hidden unless in Limit-Up mode)
+    m_limitUpBar = new QWidget();
+    m_limitUpBar->setObjectName("tdxLimitUpBar");
+    auto *luLay = new QHBoxLayout(m_limitUpBar);
+    luLay->setContentsMargins(3, 2, 3, 2);
+    luLay->setSpacing(2);
+
+    auto makeLuBtn = [this](const QString &txt, const QString &view) {
+        auto *b = new QPushButton(txt);
+        b->setCheckable(true);
+        b->setFixedHeight(19);
+        connect(b, &QPushButton::clicked, this, [this, view]() { setLimitUpView(view); });
+        return b;
+    };
+    m_btnLuPlate = makeLuBtn("题材", "plate");
+    m_btnLuPlate->setChecked(true);
+    m_btnLuLbc   = makeLuBtn("梯队", "lbc");
+    m_btnLuZb    = makeLuBtn("炸0", "zb");
+    m_btnLuDt    = makeLuBtn("跌0", "dt");
+    luLay->addWidget(m_btnLuPlate, 1);
+    luLay->addWidget(m_btnLuLbc, 1);
+    luLay->addWidget(m_btnLuZb, 1);
+    luLay->addWidget(m_btnLuDt, 1);
+    m_limitUpBar->hide();
+    root->addWidget(m_limitUpBar);
+
     // 4. Classic TDX High-Density Peer Table (22px rows, pure black, yellow names, red/green pct, cyan amount)
     m_peerTable = new QTableWidget(0, 4);
     m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
@@ -219,11 +245,21 @@ void MainWindow::setupUi() {
 
     connect(m_peerTable, &QTableWidget::cellClicked, this, [this](int row, int) {
         if (auto *it = m_peerTable->item(row, 0)) {
-            switchToPeer(it->data(Qt::UserRole).toString());
+            const QString key = it->data(Qt::UserRole).toString();
+            if (!key.isEmpty()) switchToPeer(key);
         }
     });
     connect(m_peerTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::onTableContextMenu);
     root->addWidget(m_peerTable, 1);
+
+    // 4b. Limit-Up Bottom Reason Strip (Scheme 3: live reason when scanning with Up/Down)
+    m_reasonBar = new QLabel("选中涨停股查看题材与涨停逻辑");
+    m_reasonBar->setObjectName("tdxReasonBar");
+    m_reasonBar->setWordWrap(true);
+    m_reasonBar->setFixedHeight(48);
+    m_reasonBar->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_reasonBar->hide();
+    root->addWidget(m_reasonBar);
 
     // 5. Classic TDX Bottom View-State & Status Strips
     m_viewStateLbl = new QLabel("视图: 检测中...");
@@ -260,6 +296,17 @@ void MainWindow::applyTdxClassicTheme() {
             padding: 3px 6px;
             font-size: 11px;
             color: #B0B0B0;
+        }
+        QWidget#tdxLimitUpBar {
+            background-color: #080808;
+            border-bottom: 1px solid #440000;
+        }
+        QLabel#tdxReasonBar {
+            background-color: #0B0B10;
+            border-top: 1px solid #660000;
+            padding: 3px 6px;
+            font-size: 11px;
+            color: #D0D8E4;
         }
         QLabel#tdxViewStateBar {
             background-color: #0E0E0E;
@@ -566,6 +613,7 @@ void MainWindow::rebuildPeerTable() {
         .arg(limitUpCnt).arg(upCnt).arg(downCnt).arg(rankStr));
 
     QSignalBlocker blocker(m_peerTable);
+    m_peerTable->clearSpans();
     m_peerTable->setRowCount(list.size());
     int activeRow = -1;
 
@@ -670,8 +718,37 @@ void MainWindow::rebuildPeerTable() {
     }
 }
 
+void MainWindow::applyLimitUpWidth(bool expand) {
+    const QRect g = geometry();
+    const int rightEdge = g.right();
+    if (expand) {
+        if (g.width() < 290) {
+            m_savedNormalWidth = g.width();
+            const int targetW = 296;
+            setGeometry(rightEdge - targetW + 1, g.top(), targetW, g.height());
+        }
+    } else {
+        if (m_savedNormalWidth > 140 && g.width() != m_savedNormalWidth) {
+            setGeometry(rightEdge - m_savedNormalWidth + 1, g.top(), m_savedNormalWidth, g.height());
+        }
+    }
+}
+
+void MainWindow::setLimitUpView(const QString &view) {
+    m_limitUpPool = view;
+    if (view != "plate") m_limitUpPlateFilter.clear();
+    m_btnLuPlate->setChecked(view == "plate");
+    m_btnLuLbc->setChecked(view == "lbc");
+    m_btnLuZb->setChecked(view == "zb");
+    m_btnLuDt->setChecked(view == "dt");
+    rebuildLimitUpTable();
+}
+
 void MainWindow::onToggleLimitUpMode(bool checked) {
     m_limitUpMode = checked;
+    m_limitUpBar->setVisible(checked);
+    m_reasonBar->setVisible(checked);
+    applyLimitUpWidth(checked);
     if (checked) {
         m_limitUpTimer->start();
         m_statusLbl->setText("加载实时涨停池...");
@@ -698,17 +775,65 @@ void MainWindow::onLimitUpSnapshotReady(const LimitUpSnapshot &snap) {
     rebuildLimitUpTable();
     const QString src = snap.fromHub ? "tdx-hub" : "东财直连";
     const QString t = snap.updatedAt.size() > 8 ? snap.updatedAt.right(8) : snap.updatedAt;
-    m_statusLbl->setText(QString("%1 · %2 · 右键选池/题材").arg(src, t));
+    m_statusLbl->setText(QString("%1 · %2 · ↑↓扫板切图").arg(src, t));
+}
+
+void MainWindow::updateLimitUpReasonBar(const QString &stockKey) {
+    if (!m_reasonBar || !m_limitUpMode) return;
+    const LimitUpItem *found = nullptr;
+    QString poolKind = "zt";
+    for (const auto &it : m_limitUpSnap.ztList) { if (it.key == stockKey) { found = &it; poolKind = "zt"; break; } }
+    if (!found) for (const auto &it : m_limitUpSnap.zbList) { if (it.key == stockKey) { found = &it; poolKind = "zb"; break; } }
+    if (!found) for (const auto &it : m_limitUpSnap.dtList) { if (it.key == stockKey) { found = &it; poolKind = "dt"; break; } }
+
+    if (!found) {
+        m_reasonBar->setText("<span style='color:#777'>选中涨停股查看主线题材与涨停逻辑 (↑↓扫板)</span>");
+        return;
+    }
+
+    QString alertHtml;
+    if (found->sealAlert == "drop") {
+        alertHtml = QString(" <b style='color:#FF5252'>[封↓%1%]</b>").arg(found->fundDeltaPct, 0, 'f', 0);
+    } else if (found->sealAlert == "surge") {
+        alertHtml = QString(" <b style='color:#00E676'>[封+%1%]</b>").arg(found->fundDeltaPct, 0, 'f', 0);
+    }
+
+    if (poolKind == "zt") {
+        const QString reasonShort = found->reason.size() > 46 ? found->reason.left(45) + "…" : found->reason;
+        m_reasonBar->setText(
+            QString("<b style='color:#00FFFF'>[%1]</b> <span style='color:#FFD700'>首%2 换%3% 封%4亿</span>%5<br>"
+                    "<span style='color:#D4DCE8'>%6</span>")
+                .arg(found->plate.toHtmlEscaped(), found->firstTime.left(5))
+                .arg(found->hs, 0, 'f', 1).arg(found->fundYi, 0, 'f', 2)
+                .arg(alertHtml, reasonShort.toHtmlEscaped()));
+        m_reasonBar->setToolTip(QString("[%1] %2 (%3)\n首封:%4 换手:%5% 封单:%6亿 炸%7次\n%8")
+            .arg(found->plate, found->name, found->code, found->firstTime)
+            .arg(found->hs, 0, 'f', 1).arg(found->fundYi, 0, 'f', 2).arg(found->zbc).arg(found->reason));
+    } else if (poolKind == "zb") {
+        m_reasonBar->setText(
+            QString("<b style='color:#FF9800'>[炸板·%1]</b> %2 (%3%1) · 炸%4次 · 首封%5")
+                .arg(found->plate.toHtmlEscaped(), found->name.toHtmlEscaped())
+                .arg(found->pct, 0, 'f', 2).arg(found->zbc).arg(found->firstTime.left(5)));
+    } else {
+        m_reasonBar->setText(
+            QString("<b style='color:#00E676'>[跌停·%1]</b> %2 · 封跌%3亿 · 连跌%4天")
+                .arg(found->plate.toHtmlEscaped(), found->name.toHtmlEscaped())
+                .arg(found->fundYi, 0, 'f', 2).arg(found->zbc));
+    }
 }
 
 void MainWindow::rebuildLimitUpTable() {
     if (!m_limitUpMode) return;
 
     const auto &s = m_limitUpSnap;
-    QString poolTag = "涨停";
-    if (m_limitUpPool == "zb") poolTag = "炸板";
+    m_btnLuZb->setText(QString("炸%1").arg(s.zbCount));
+    m_btnLuDt->setText(QString("跌%1").arg(s.dtCount));
+
+    QString poolTag = "题材";
+    if (m_limitUpPool == "lbc") poolTag = "梯队";
+    else if (m_limitUpPool == "zb") poolTag = "炸板";
     else if (m_limitUpPool == "dt") poolTag = "跌停";
-    if (m_limitUpPool == "zt" && !m_limitUpPlateFilter.isEmpty()) {
+    if (m_limitUpPool == "plate" && !m_limitUpPlateFilter.isEmpty()) {
         poolTag = m_limitUpPlateFilter.left(6);
     }
     m_categoryLbl->setText(QString("[%1]").arg(poolTag));
@@ -717,67 +842,116 @@ void MainWindow::rebuildLimitUpTable() {
     if (s.fromHub) {
         m_statLbl->setText(
             QString("<span style='color:#FF3232'>板%1</span> <span style='color:#FF9800'>炸%2</span> "
-                    "<span style='color:#00E600'>跌%3</span> <span style='color:%4'>封%5%</span> 高%6")
+                    "<span style='color:#00E600'>跌%3</span> <span style='color:%4'>封%5%</span> 高%6 "
+                    "<span style='color:#00FFFF'>%7亿</span>")
                 .arg(s.ztCount).arg(s.zbCount).arg(s.dtCount)
-                .arg(srCol).arg(s.sealRate, 0, 'f', 0).arg(s.maxLbc));
+                .arg(srCol).arg(s.sealRate, 0, 'f', 0).arg(s.maxLbc).arg(s.totalAmtYi, 0, 'f', 0));
     } else {
         m_statLbl->setText(
             QString("<span style='color:#FF3232'>涨停%1</span>  最高%2板  <span style='color:#888'>东财直连</span>")
                 .arg(s.ztCount).arg(s.maxLbc));
     }
 
-    QVector<LimitUpItem> rows;
+    struct DisplayRow {
+        bool isGroup = false;
+        QString groupTitle;
+        LimitUpItem item;
+    };
+    QVector<DisplayRow> rows;
+
     if (m_limitUpPool == "zb") {
-        rows = s.zbList;
         m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额(亿)", "炸次"});
+        m_peerTable->setColumnWidth(1, 56);
+        m_peerTable->setColumnWidth(2, 52);
+        m_peerTable->setColumnWidth(3, 42);
+        for (const auto &it : s.zbList) rows.append({false, {}, it});
     } else if (m_limitUpPool == "dt") {
-        rows = s.dtList;
         m_peerTable->setHorizontalHeaderLabels({"名称", "封跌", "额(亿)", "连跌"});
+        m_peerTable->setColumnWidth(1, 56);
+        m_peerTable->setColumnWidth(2, 52);
+        m_peerTable->setColumnWidth(3, 42);
+        for (const auto &it : s.dtList) rows.append({false, {}, it});
     } else {
-        m_peerTable->setHorizontalHeaderLabels({"名称", "板/封", "额(亿)", "首封"});
-        for (const auto &it : s.ztList) {
-            if (!m_limitUpPlateFilter.isEmpty() && it.plate != m_limitUpPlateFilter) continue;
-            rows.append(it);
+        m_peerTable->setHorizontalHeaderLabels({"名称", "板", "封单", "额(亿)"});
+        m_peerTable->setColumnWidth(1, 42);
+        m_peerTable->setColumnWidth(2, 58);
+        m_peerTable->setColumnWidth(3, 48);
+
+        if (m_limitUpPool == "lbc") {
+            QMap<int, QVector<LimitUpItem>> byLbc;
+            for (const auto &it : s.ztList) byLbc[it.lbc].append(it);
+            QList<int> keys = byLbc.keys();
+            std::sort(keys.begin(), keys.end(), std::greater<int>());
+            for (int lbc : keys) {
+                const auto &arr = byLbc[lbc];
+                rows.append({true, QString("▸ %1 (%2)").arg(lbc == 1 ? "首板" : QString("%1连板").arg(lbc)).arg(arr.size()), {}});
+                for (const auto &it : arr) rows.append({false, {}, it});
+            }
+        } else {
+            // Group by primary plate (ordered by plate size)
+            QMap<QString, QVector<LimitUpItem>> byPlate;
+            for (const auto &it : s.ztList) {
+                if (!m_limitUpPlateFilter.isEmpty() && it.plate != m_limitUpPlateFilter) continue;
+                byPlate[it.plate].append(it);
+            }
+            QVector<QPair<QString, int>> pOrder;
+            for (auto it = byPlate.begin(); it != byPlate.end(); ++it) pOrder.append({it.key(), it.value().size()});
+            std::sort(pOrder.begin(), pOrder.end(), [](const auto &a, const auto &b) {
+                bool oa = a.first.startsWith("其他"), ob = b.first.startsWith("其他");
+                if (oa != ob) return !oa;
+                if (a.second != b.second) return a.second > b.second;
+                return a.first < b.first;
+            });
+            for (const auto &p : pOrder) {
+                const auto &arr = byPlate[p.first];
+                rows.append({true, QString("▸ %1 (%2)").arg(p.first).arg(arr.size()), {}});
+                for (const auto &it : arr) rows.append({false, {}, it});
+            }
         }
     }
-    m_peerTable->setColumnWidth(1, 52);
-    m_peerTable->setColumnWidth(2, 42);
-    m_peerTable->setColumnWidth(3, 44);
 
     QSignalBlocker blocker(m_peerTable);
+    m_peerTable->clearSpans();
     m_peerTable->setRowCount(rows.size());
     int activeRow = -1;
 
     for (int i = 0; i < rows.size(); ++i) {
-        const auto &it = rows[i];
+        if (rows[i].isGroup) {
+            m_peerTable->setSpan(i, 0, 1, 4);
+            auto *gItem = new QTableWidgetItem(rows[i].groupTitle);
+            gItem->setData(Qt::UserRole, QString()); // empty key => group header
+            gItem->setFlags(Qt::ItemIsEnabled);
+            gItem->setForeground(QColor("#FFD700"));
+            gItem->setBackground(QColor("#24090C"));
+            QFont gf = gItem->font();
+            gf.setBold(true);
+            gf.setPointSize(11);
+            gItem->setFont(gf);
+            m_peerTable->setItem(i, 0, gItem);
+            continue;
+        }
+
+        const auto &it = rows[i].item;
         const bool isActive = (it.key == m_activeStockKey);
         if (isActive) activeRow = i;
 
         QString dispName = (isActive ? "▸" : "") + it.name;
+        if (it.code.startsWith("30") || it.code.startsWith("688")) dispName += "²⁰";
+        else if (it.code.startsWith("92") || it.code.startsWith("8") || it.code.startsWith("43")) dispName += "³⁰";
+
         QColor nameCol("#FFFF00");
-        if (m_limitUpPool == "zt") {
-            if (it.sealAlert == "drop") {
-                dispName += "↓";
-                nameCol = QColor("#FF5252");
-            } else if (it.lbc >= 3) {
-                nameCol = QColor("#FF6E40");
-            }
+        if (m_limitUpPool == "plate" || m_limitUpPool == "lbc") {
+            if (it.sealAlert == "drop") nameCol = QColor("#FF5252");
+            else if (it.lbc >= 3) nameCol = QColor("#FF8A65");
         }
         auto *c0 = new QTableWidgetItem(dispName);
         c0->setData(Qt::UserRole, it.key);
         c0->setForeground(nameCol);
 
-        QString tip = QString("%1 (%2)\n题材: %3").arg(it.name, it.code, it.plate);
-        if (m_limitUpPool == "zt") {
-            tip += QString("\n连板: %1 | 封单: %2亿 | 成交: %3亿 | 炸%4次")
-                .arg(it.boardLabel).arg(it.fundYi, 0, 'f', 2).arg(it.amountYi, 0, 'f', 2).arg(it.zbc);
-            if (it.sealAlert == "drop") {
-                tip += QString("\n[预警] 封单骤降 %1%").arg(it.fundDeltaPct, 0, 'f', 1);
-            } else if (it.sealAlert == "surge") {
-                tip += QString("\n[异动] 封单激增 +%1%").arg(it.fundDeltaPct, 0, 'f', 1);
-            }
-            if (!it.reason.isEmpty()) tip += "\n原因: " + it.reason;
-        }
+        QString tip = QString("%1 (%2) | 题材: %3\n连板: %4 | 封单: %5亿 | 成交: %6亿 | 换手: %7% | 首封: %8")
+            .arg(it.name, it.code, it.plate, it.boardLabel)
+            .arg(it.fundYi, 0, 'f', 2).arg(it.amountYi, 0, 'f', 2).arg(it.hs, 0, 'f', 1).arg(it.firstTime);
+        if (!it.reason.isEmpty()) tip += "\n原因: " + it.reason;
         c0->setToolTip(tip);
 
         QTableWidgetItem *c1 = nullptr;
@@ -799,19 +973,23 @@ void MainWindow::rebuildLimitUpTable() {
             c3 = new QTableWidgetItem(QString("%1天").arg(it.zbc));
             c3->setForeground(QColor("#00E600"));
         } else {
-            const QString bStr = it.lbc >= 2 ? QString("%1B").arg(it.lbc) : "1B";
-            const QString fStr = it.fundYi >= 10.0 ? QString::number(it.fundYi, 'f', 0) : QString::number(it.fundYi, 'f', 1);
-            c1 = new QTableWidgetItem(QString("%1 %2").arg(bStr, fStr));
-            c1->setForeground(it.lbc >= 3 ? QColor("#FFFF00") : (it.lbc == 2 ? QColor("#FF9800") : QColor("#FF3232")));
-            if (it.sealAlert == "drop") {
-                c1->setBackground(QColor("#5A1A00"));
-            } else if (it.lbc >= 3) {
-                c1->setBackground(QColor("#550000"));
-            }
-            c2 = new QTableWidgetItem(it.amountYi > 0 ? QString::number(it.amountYi, 'f', it.amountYi >= 10 ? 1 : 2) : "--");
-            c2->setForeground(it.amountYi >= 10.0 ? QColor("#00FFFF") : QColor("#66B8B8"));
-            c3 = new QTableWidgetItem(it.firstTime.left(5));
-            c3->setForeground(it.firstTime.startsWith("09:25") ? QColor("#FFD700") : QColor("#B0B0B0"));
+            const bool isYizi = it.firstTime.startsWith("09:25") && it.zbc == 0;
+            const QString bStr = QString("%1B%2").arg(it.lbc).arg(isYizi ? "*" : "");
+            c1 = new QTableWidgetItem(bStr);
+            c1->setForeground(it.lbc >= 3 ? QColor("#FFFF00") : (it.lbc == 2 ? QColor("#FF9800") : QColor("#D0D0D0")));
+            if (it.lbc >= 3) c1->setBackground(QColor("#550000"));
+
+            QString fStr = it.fundYi >= 10.0 ? QString::number(it.fundYi, 'f', 1)
+                         : (it.fundYi > 0 ? QString::number(it.fundYi, 'f', 2) : "--");
+            if (it.sealAlert == "drop") fStr += "↓";
+            else if (it.sealAlert == "surge") fStr += "↑";
+            c2 = new QTableWidgetItem(fStr);
+            c2->setForeground(it.sealAlert == "drop" ? QColor("#FF5252")
+                            : (it.sealAlert == "surge" ? QColor("#00E676") : QColor("#FFD700")));
+            if (it.sealAlert == "drop") c2->setBackground(QColor("#5A1A00"));
+
+            c3 = new QTableWidgetItem(it.amountYi > 0 ? QString::number(it.amountYi, 'f', it.amountYi >= 10 ? 1 : 2) : "--");
+            c3->setForeground(it.amountYi >= 10.0 ? QColor("#00FFFF") : QColor("#66B8B8"));
         }
 
         c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -834,6 +1012,7 @@ void MainWindow::rebuildLimitUpTable() {
     }
 
     if (activeRow >= 0) m_peerTable->selectRow(activeRow);
+    updateLimitUpReasonBar(m_activeStockKey);
 }
 
 void MainWindow::switchToPeer(const QString &peerKey) {
@@ -864,25 +1043,24 @@ void MainWindow::onTableContextMenu(const QPoint &pos) {
     QMenu menu(this);
 
     if (m_limitUpMode) {
-        QAction *aZt = menu.addAction(QString("涨停池 (%1)").arg(m_limitUpSnap.ztCount), [this]() {
-            m_limitUpPool = "zt"; m_limitUpPlateFilter.clear(); rebuildLimitUpTable();
+        QAction *aPlate = menu.addAction(QString("按题材分组 (%1)").arg(m_limitUpSnap.ztCount), [this]() {
+            m_limitUpPlateFilter.clear(); setLimitUpView("plate");
         });
-        aZt->setCheckable(true); aZt->setChecked(m_limitUpPool == "zt" && m_limitUpPlateFilter.isEmpty());
+        aPlate->setCheckable(true); aPlate->setChecked(m_limitUpPool == "plate" && m_limitUpPlateFilter.isEmpty());
 
-        QAction *aZb = menu.addAction(QString("炸板池 (%1)").arg(m_limitUpSnap.zbCount), [this]() {
-            m_limitUpPool = "zb"; rebuildLimitUpTable();
-        });
+        QAction *aLbc = menu.addAction("按连板梯队分组", [this]() { setLimitUpView("lbc"); });
+        aLbc->setCheckable(true); aLbc->setChecked(m_limitUpPool == "lbc");
+
+        QAction *aZb = menu.addAction(QString("炸板池 (%1)").arg(m_limitUpSnap.zbCount), [this]() { setLimitUpView("zb"); });
         aZb->setCheckable(true); aZb->setChecked(m_limitUpPool == "zb");
 
-        QAction *aDt = menu.addAction(QString("跌停池 (%1)").arg(m_limitUpSnap.dtCount), [this]() {
-            m_limitUpPool = "dt"; rebuildLimitUpTable();
-        });
+        QAction *aDt = menu.addAction(QString("跌停池 (%1)").arg(m_limitUpSnap.dtCount), [this]() { setLimitUpView("dt"); });
         aDt->setCheckable(true); aDt->setChecked(m_limitUpPool == "dt");
 
         if (!m_limitUpSnap.topPlates.isEmpty()) {
-            QMenu *pm = menu.addMenu("按主线题材筛选");
+            QMenu *pm = menu.addMenu("只看单一题材");
             QAction *allAct = pm->addAction("全部题材", [this]() {
-                m_limitUpPool = "zt"; m_limitUpPlateFilter.clear(); rebuildLimitUpTable();
+                m_limitUpPlateFilter.clear(); setLimitUpView("plate");
             });
             allAct->setCheckable(true); allAct->setChecked(m_limitUpPlateFilter.isEmpty());
             pm->addSeparator();
@@ -892,9 +1070,9 @@ void MainWindow::onTableContextMenu(const QPoint &pos) {
                 const int lp = label.lastIndexOf(" (");
                 const QString pname = lp > 0 ? label.left(lp) : label;
                 QAction *pa = pm->addAction(label, [this, pname]() {
-                    m_limitUpPool = "zt"; m_limitUpPlateFilter = pname; rebuildLimitUpTable();
+                    m_limitUpPlateFilter = pname; setLimitUpView("plate");
                 });
-                pa->setCheckable(true); pa->setChecked(m_limitUpPool == "zt" && m_limitUpPlateFilter == pname);
+                pa->setCheckable(true); pa->setChecked(m_limitUpPool == "plate" && m_limitUpPlateFilter == pname);
             }
         }
         menu.addAction("立即刷新涨停数据", [this]() { m_bridge->fetchLimitUpSnapshot(); });
@@ -945,13 +1123,17 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
     if (obj == m_peerTable && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
         if (ke->key() == Qt::Key_Up || ke->key() == Qt::Key_Down) {
-            int cur = m_peerTable->currentRow();
-            int next = qBound(0, cur + (ke->key() == Qt::Key_Down ? 1 : -1), m_peerTable->rowCount() - 1);
-            if (next != cur && next >= 0) {
-                m_peerTable->selectRow(next);
-                if (auto *it = m_peerTable->item(next, 0)) {
+            const int step = (ke->key() == Qt::Key_Down) ? 1 : -1;
+            const int cnt = m_peerTable->rowCount();
+            int next = m_peerTable->currentRow() + step;
+            while (next >= 0 && next < cnt) {
+                auto *it = m_peerTable->item(next, 0);
+                if (it && !it->data(Qt::UserRole).toString().isEmpty()) {
+                    m_peerTable->selectRow(next);
                     switchToPeer(it->data(Qt::UserRole).toString());
+                    break;
                 }
+                next += step;
             }
             return true;
         }

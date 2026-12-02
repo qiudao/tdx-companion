@@ -27,6 +27,7 @@ struct LimitUpItem {
     double amountYi = 0.0;
     double fundYi = 0.0;
     double fundDeltaPct = 0.0;
+    double hs = 0.0;      // 换手率 %
     QString sealAlert;    // "drop" | "surge" | ""
     QString firstTime;    // HH:MM:SS
     int zbc = 0;          // 炸板次数 or 连续跌停天数
