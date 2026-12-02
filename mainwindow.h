@@ -94,7 +94,6 @@ private:
     QPushButton *m_btnFollow = nullptr;
     QPushButton *m_btnLock = nullptr;
     QPushButton *m_btnOnTop = nullptr;
-    QPushButton *m_btnAuto = nullptr;
     QPushButton *m_btnFrameless = nullptr;
     QPushButton *m_btnHud = nullptr;
     QPushButton *m_btnLimitUp = nullptr;

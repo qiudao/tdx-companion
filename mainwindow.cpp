@@ -60,7 +60,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Full-Screen Transparent Click-Through Car-HUD
     m_hud = new HudOverlay(nullptr);
     connect(m_hud, &HudOverlay::deviationUpdated, this, [this](const QString &key) {
-        if (m_peerQuotes.contains(key)) {
+        if (!m_limitUpMode && m_peerQuotes.contains(key)) {
             rebuildPeerTable();
         }
     });
@@ -153,14 +153,6 @@ void MainWindow::setupUi() {
     m_btnOnTop->setToolTip("窗口与底栏 HUD 同步置顶");
     connect(m_btnOnTop, &QPushButton::toggled, this, &MainWindow::onToggleAlwaysOnTop);
 
-    m_btnAuto = new QPushButton("3s");
-    m_btnAuto->setCheckable(true);
-    m_btnAuto->setChecked(true);
-    m_btnAuto->setToolTip("每 3 秒自动刷新实时行情与 HUD 异动百分比");
-    connect(m_btnAuto, &QPushButton::toggled, this, [this](bool on) {
-        if (on) m_autoTimer->start(); else m_autoTimer->stop();
-    });
-
     m_btnFrameless = new QPushButton("无框");
     m_btnFrameless->setCheckable(true);
     m_btnFrameless->setToolTip("切换无边框嵌入模式 (⌘B) · 拖动顶部可移动");
@@ -191,7 +183,6 @@ void MainWindow::setupUi() {
     ctrlRow->addWidget(m_btnFollow);
     ctrlRow->addWidget(m_btnLock);
     ctrlRow->addWidget(m_btnOnTop);
-    ctrlRow->addWidget(m_btnAuto);
     ctrlRow->addWidget(m_btnFrameless);
     ctrlRow->addWidget(m_btnHud);
     ctrlRow->addWidget(m_btnLimitUp);
@@ -214,7 +205,10 @@ void MainWindow::setupUi() {
         auto *b = new QPushButton(txt);
         b->setCheckable(true);
         b->setFixedHeight(19);
-        connect(b, &QPushButton::clicked, this, [this, view]() { setLimitUpView(view); });
+        connect(b, &QPushButton::clicked, this, [this, view]() {
+            if (view == "plate") m_limitUpPlateFilter.clear();
+            setLimitUpView(view);
+        });
         return b;
     };
     m_btnLuPlate = makeLuBtn("题材", "plate");
@@ -604,6 +598,7 @@ void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQu
 }
 
 void MainWindow::rebuildPeerTable() {
+    if (m_limitUpMode) return;
     QVector<PeerQuote> list;
     list.reserve(m_peerQuotes.size());
     double sumPct = 0.0;
