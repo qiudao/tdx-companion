@@ -37,8 +37,9 @@ MainWindow::MainWindow(QWidget *parent)
         m_statusLbl->setText(msg);
     });
 
-    m_autoTimer->setInterval(5000);
+    m_autoTimer->setInterval(3000);
     connect(m_autoTimer, &QTimer::timeout, this, &MainWindow::onRefreshPeers);
+    m_autoTimer->start();
 
     m_limitUpTimer->setInterval(15000);
     connect(m_limitUpTimer, &QTimer::timeout, this, [this]() {
@@ -152,9 +153,10 @@ void MainWindow::setupUi() {
     m_btnOnTop->setToolTip("窗口与底栏 HUD 同步置顶");
     connect(m_btnOnTop, &QPushButton::toggled, this, &MainWindow::onToggleAlwaysOnTop);
 
-    m_btnAuto = new QPushButton("5s");
+    m_btnAuto = new QPushButton("3s");
     m_btnAuto->setCheckable(true);
-    m_btnAuto->setToolTip("每 5 秒自动刷新行情");
+    m_btnAuto->setChecked(true);
+    m_btnAuto->setToolTip("每 3 秒自动刷新实时行情与 HUD 异动百分比");
     connect(m_btnAuto, &QPushButton::toggled, this, [this](bool on) {
         if (on) m_autoTimer->start(); else m_autoTimer->stop();
     });
@@ -524,6 +526,17 @@ void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &s
 
     if (m_limitUpMode) {
         if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
+        if (m_hud) {
+            HudSnapshot snap;
+            snap.stockKey = stockKey;
+            snap.stockName = stockName;
+            snap.category = m_categoryLbl->text();
+            m_hud->setAgentVmIp(m_bridge->vmIp());
+            m_hud->updateSnapshot(snap);
+            m_hud->requestDeviations({stockKey});
+        }
+        m_quoteReqToken++;
+        m_bridge->fetchQuotes({stockKey}, m_quoteReqToken);
         rebuildLimitUpTable();
         return;
     }
@@ -1037,7 +1050,12 @@ void MainWindow::switchToPeer(const QString &peerKey) {
     m_bridge->switchTdxStock(peerKey);
     if (m_limitUpMode) {
         if (m_hud) {
+            HudSnapshot snap;
+            snap.stockKey = peerKey;
+            snap.stockName = nm;
+            snap.category = m_categoryLbl->text();
             m_hud->setAgentVmIp(m_bridge->vmIp());
+            m_hud->updateSnapshot(snap);
             m_hud->requestDeviations({peerKey});
         }
         m_quoteReqToken++;
