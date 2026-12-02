@@ -564,6 +564,13 @@ void MainWindow::displayCategory(const QString &category) {
 }
 
 void MainWindow::onRefreshPeers() {
+    if (m_limitUpMode) {
+        if (!m_activeStockKey.isEmpty()) {
+            m_quoteReqToken++;
+            m_bridge->fetchQuotes({m_activeStockKey}, m_quoteReqToken);
+        }
+        return;
+    }
     if (m_curCategory.isEmpty()) return;
     QStringList peers = m_bridge->peersInCategory(m_curCategory);
     if (!m_activeStockKey.isEmpty() && !peers.contains(m_activeStockKey)) peers.prepend(m_activeStockKey);
@@ -573,11 +580,12 @@ void MainWindow::onRefreshPeers() {
 
 void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQuote> &quotes) {
     if (requestToken != m_quoteReqToken) return;
-    for (auto it = quotes.begin(); it != quotes.end(); ++it) {
-        m_peerQuotes[it.key()] = it.value();
-    }
     if (m_hud) {
         m_hud->updateLiveQuotes(quotes);
+    }
+    if (m_limitUpMode) return;
+    for (auto it = quotes.begin(); it != quotes.end(); ++it) {
+        m_peerQuotes[it.key()] = it.value();
     }
     rebuildPeerTable();
 }
@@ -1032,6 +1040,8 @@ void MainWindow::switchToPeer(const QString &peerKey) {
             m_hud->setAgentVmIp(m_bridge->vmIp());
             m_hud->requestDeviations({peerKey});
         }
+        m_quoteReqToken++;
+        m_bridge->fetchQuotes({peerKey}, m_quoteReqToken);
         rebuildLimitUpTable();
     } else {
         rebuildPeerTable();
