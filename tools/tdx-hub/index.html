@@ -3,104 +3,160 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>TDX Hub · A股实时涨停与情报中心</title>
+<title>TDX Hub · 极密涨停盯盘台</title>
 <style>
-  :root { --bg:#0b0d12; --panel:#131722; --panel2:#181d2a; --border:#252c3d; --text:#e6eaf2; --muted:#8b95a8; --red:#ff3b47; --green:#00e676; --orange:#ff8f1f; --gold:#ffd43b; --cyan:#22d3ee; }
+  :root {
+    --bg:#06080c; --panel:#0f131c; --panel2:#151a26; --border:#232a3b;
+    --text:#e2e8f0; --muted:#7f8ba0; --red:#ff3b47; --green:#00e676;
+    --orange:#ff9800; --gold:#ffd43b; --cyan:#22d3ee;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; font-size:13px; }
-  .wrap { max-width:1440px; margin:0 auto; padding:14px 18px 48px; }
-  .hdr { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; }
-  .hdr h1 { margin:0; font-size:18px; display:flex; align-items:center; gap:8px; }
-  .pill { font-size:11px; padding:2px 8px; border-radius:999px; background:#102a22; color:var(--green); border:1px solid #166534; font-weight:600; }
-  .pill.off { background:#1e293b; color:var(--muted); border-color:var(--border); }
-  .tabs { display:flex; gap:8px; }
-  .tab { background:var(--panel); border:1px solid var(--border); color:var(--text); padding:6px 14px; border-radius:7px; cursor:pointer; font-size:13px; }
-  .tab.active { background:#4a1218; border-color:var(--red); color:var(--gold); font-weight:600; }
-  .strip { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 8px; }
-  .kpi { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:7px 12px; display:flex; flex-direction:column; min-width:110px; }
-  .kpi-lbl { font-size:11px; color:var(--muted); }
-  .kpi-val { font-size:15px; font-weight:700; margin-top:2px; font-variant-numeric:tabular-nums; }
-  .kpi-sub { font-size:11px; color:var(--muted); margin-top:1px; }
-  .bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 12px; }
-  .bar input { background:var(--panel); border:1px solid var(--border); color:var(--text); padding:6px 10px; border-radius:6px; width:230px; outline:none; }
-  .subtabs { display:flex; gap:6px; }
-  .subtab { background:var(--panel2); border:1px solid var(--border); color:#cbd5e1; padding:5px 11px; border-radius:6px; cursor:pointer; font-size:12px; }
-  .subtab.active { background:#2b1908; border-color:var(--orange); color:var(--gold); font-weight:600; }
-  .btn { background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Menlo",sans-serif; font-size:12px; line-height:1.25; }
+  .wrap { width:100%; padding:4px 8px 18px; }
+
+  /* Row 1: Ultra-compact header + market + sentiment inline strip */
+  .top-strip {
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+    background:var(--panel); border:1px solid var(--border); border-radius:5px;
+    padding:4px 8px; margin-bottom:4px;
+  }
+  .brand { font-weight:700; font-size:13px; color:var(--gold); white-space:nowrap; display:flex; align-items:center; gap:5px; }
+  .dot { width:7px; height:7px; border-radius:50%; background:#475569; display:inline-block; }
+  .dot.on { background:var(--green); box-shadow:0 0 6px var(--green); }
+  .sep { color:#334155; user-select:none; }
+  .mk-item { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:11.5px; }
+  .mk-name { color:var(--muted); margin-right:3px; }
+  .kpi-chip { background:#181e2c; border:1px solid #283247; border-radius:4px; padding:1px 6px; white-space:nowrap; font-variant-numeric:tabular-nums; font-size:11.5px; }
+  .tabs { display:flex; gap:4px; margin-left:auto; }
+  .tab { background:var(--panel2); border:1px solid var(--border); color:#cbd5e1; padding:2px 8px; border-radius:4px; cursor:pointer; font-size:11.5px; }
+  .tab.active { background:#5c1118; border-color:var(--red); color:var(--gold); font-weight:700; }
+
+  /* Row 2: Controls + quick plate pills */
+  .ctrl-strip {
+    display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px;
+    margin-bottom:5px;
+  }
+  .ctrl-strip input {
+    background:var(--panel); border:1px solid var(--border); color:var(--text);
+    padding:2px 7px; border-radius:4px; width:155px; font-size:11.5px; outline:none; height:22px;
+  }
+  .ctrl-strip input:focus { border-color:var(--cyan); }
+  .subtab { background:var(--panel); border:1px solid var(--border); color:#cbd5e1; padding:2px 7px; border-radius:4px; cursor:pointer; font-size:11.5px; height:22px; }
+  .subtab.active { background:#3a2006; border-color:var(--orange); color:var(--gold); font-weight:700; }
+  .btn { background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:2px 8px; border-radius:4px; cursor:pointer; font-size:11.5px; height:22px; }
   .btn:hover { border-color:var(--cyan); color:var(--cyan); }
-  .meta { color:var(--muted); font-size:12px; margin-left:auto; }
-  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; margin-bottom:12px; overflow:hidden; }
-  .card-hdr { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:9px 14px; background:var(--panel2); border-bottom:1px solid var(--border); }
-  .card-title { font-weight:700; color:var(--gold); font-size:14px; }
-  .badge { background:#4a1218; color:#ffb4b4; border:1px solid #7f1d1d; padding:1px 8px; border-radius:999px; font-size:11px; }
-  .badge.warn { background:#422006; color:#fde047; border-color:#a16207; }
-  .badge.drop { background:#450a0a; color:#ff6b6b; border-color:#ef4444; font-weight:700; }
-  .badge.surge { background:#052e16; color:#4ade80; border-color:#16a34a; font-weight:700; }
-  .reason { color:#cbd5e1; font-size:12px; }
-  table { width:100%; border-collapse:collapse; }
-  th { text-align:left; font-size:11px; color:var(--muted); padding:7px 10px; border-bottom:1px solid var(--border); white-space:nowrap; }
-  td { padding:7px 10px; border-bottom:1px solid #1d2332; vertical-align:top; }
+  .plates-bar { display:flex; flex-wrap:wrap; gap:3px; align-items:center; }
+  .ppill { background:#101521; border:1px solid #242c3f; color:#94a3b8; padding:1px 6px; border-radius:3px; cursor:pointer; font-size:11px; white-space:nowrap; }
+  .ppill:hover { border-color:var(--gold); color:var(--gold); }
+  .ppill.active { background:#4a1218; border-color:var(--red); color:var(--gold); font-weight:600; }
+  .meta { color:var(--muted); font-size:11px; margin-left:auto; white-space:nowrap; }
+
+  /* Multi-column dense board (fits 60+ stocks in 1 screen) */
+  .grid-wall {
+    column-count: 3;
+    column-gap: 6px;
+  }
+  @media (max-width: 1280px) { .grid-wall { column-count: 2; } }
+  @media (max-width: 780px)  { .grid-wall { column-count: 1; } }
+
+  .card {
+    break-inside: avoid;
+    background:var(--panel); border:1px solid var(--border); border-radius:5px;
+    margin-bottom:6px; overflow:hidden;
+  }
+  .card-hdr {
+    display:flex; align-items:center; gap:6px;
+    padding:3px 7px; background:var(--panel2); border-bottom:1px solid var(--border);
+  }
+  .card-title { font-weight:700; color:var(--gold); font-size:12px; white-space:nowrap; }
+  .cnt-b { background:#5c1118; color:#fecaca; padding:0 5px; border-radius:3px; font-size:10.5px; font-weight:700; }
+  .card-reason { color:#94a3b8; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+
+  table { width:100%; border-collapse:collapse; table-layout:fixed; }
+  th {
+    text-align:left; font-size:10.5px; color:var(--muted);
+    padding:2px 5px; border-bottom:1px solid #1e2536;
+    background:#0d1119; white-space:nowrap; font-weight:500;
+  }
+  th.sortable { cursor:pointer; }
+  th.sortable:hover { color:var(--cyan); }
+  td {
+    padding:2px 5px; border-bottom:1px solid #151b28;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    height:22px; vertical-align:middle;
+  }
   tr:last-child td { border-bottom:none; }
-  tr:hover td { background:#1a2133; }
-  .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr:hover td { background:#182236; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
   .up { color:var(--red); }
   .dn { color:var(--green); }
+  .stk { cursor:pointer; color:var(--gold); font-weight:600; }
+  .stk:hover { color:var(--cyan); text-decoration:underline; }
+  .code { color:var(--muted); font-size:10.5px; font-family:ui-monospace,Menlo,monospace; }
+  .lbc { display:inline-block; padding:0 4px; border-radius:3px; font-size:10.5px; font-weight:700; background:#1b2333; color:#94a3b8; }
+  .lbc.hi { background:#7f1d1d; color:#fef08a; }
+  .lbc.mid { background:#422006; color:#fde047; }
+  .t20 { font-size:9.5px; padding:0 3px; border-radius:2px; background:#3b0764; color:#e9d5ff; margin-left:2px; }
+  .al-drop { background:#7f1d1d; color:#ff8080; font-size:10px; padding:0 3px; border-radius:2px; margin-left:2px; font-weight:700; }
+  .al-surge { background:#064e3b; color:#4ade80; font-size:10px; padding:0 3px; border-radius:2px; margin-left:2px; font-weight:700; }
   a { color:var(--cyan); text-decoration:none; }
   a:hover { text-decoration:underline; }
-  .stk-link { cursor:pointer; color:var(--gold); font-weight:700; }
-  .stk-link:hover { color:var(--cyan); text-decoration:underline; }
-  .code { color:var(--muted); font-size:11px; font-family:ui-monospace,Menlo,monospace; }
-  .lbc { display:inline-block; padding:1px 7px; border-radius:4px; font-size:11px; font-weight:700; background:#1e293b; color:#94a3b8; white-space:nowrap; }
-  .lbc.hi { background:#7f1d1d; color:#fecaca; }
-  .lbc.mid { background:#422006; color:#fde047; }
-  .tag20 { display:inline-block; margin-left:4px; padding:0 4px; border-radius:3px; font-size:10px; background:#3b0764; color:#e9d5ff; }
-  .toast { position:fixed; right:18px; top:16px; background:#111827; border:1px solid var(--cyan); color:var(--cyan); padding:8px 14px; border-radius:8px; font-size:12px; display:none; z-index:99; box-shadow:0 6px 20px rgba(0,0,0,0.5); }
+
+  .toast {
+    position:fixed; right:12px; bottom:12px; background:#0f172a; border:1px solid var(--cyan);
+    color:var(--cyan); padding:5px 10px; border-radius:5px; font-size:11.5px; display:none; z-index:99;
+  }
 </style>
 </head>
 <body>
 <div class="toast" id="toast"></div>
 <div class="wrap">
-  <div class="hdr">
-    <h1>TDX Hub · 实时涨停分析 <span class="pill off" id="tdxPill">通达信未联动</span></h1>
+  <div class="top-strip">
+    <span class="brand" id="tdxBrand" title="点击股票直接切换 Windows 通达信主图"><span class="dot" id="tdxDot"></span>TDX Hub</span>
+    <span class="sep">|</span>
+    <span id="marketInline" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"></span>
+    <span class="sep">|</span>
+    <span id="statsInline" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center"></span>
     <div class="tabs">
-      <button class="tab active" onclick="switchTab('limitup', this)">实时涨停板</button>
-      <button class="tab" onclick="switchTab('notices', this)">严重异动 / 停牌核查公告</button>
+      <button class="tab active" onclick="switchTab('limitup', this)">实时涨停</button>
+      <button class="tab" onclick="switchTab('notices', this)">异动公告</button>
     </div>
   </div>
-  <div class="strip" id="marketStrip"></div>
-  <div class="bar">
-    <input id="q" placeholder="搜索股票 / 代码 / 题材 / 原因..." oninput="render()" />
-    <div class="subtabs" id="subtabs">
-      <button class="subtab active" onclick="switchView('plate', this)">按题材主线</button>
-      <button class="subtab" onclick="switchView('lbc', this)">按连板梯队</button>
-      <button class="subtab" onclick="switchView('broken', this)" id="btnBroken">炸板池</button>
-      <button class="subtab" onclick="switchView('down', this)" id="btnDown">跌停池</button>
+
+  <div class="ctrl-strip">
+    <input id="q" placeholder="筛选 股名/代码/题材/原因..." oninput="render()" />
+    <div id="subtabs" style="display:flex;gap:4px">
+      <button class="subtab active" onclick="switchView('wall', this)">题材多列</button>
+      <button class="subtab" onclick="switchView('table', this)">紧凑总表</button>
+      <button class="subtab" onclick="switchView('lbc', this)">连板梯队</button>
+      <button class="subtab" onclick="switchView('broken', this)" id="btnBroken">炸板</button>
+      <button class="subtab" onclick="switchView('down', this)" id="btnDown">跌停</button>
     </div>
-    <button class="btn" onclick="loadAll(true)">立即刷新</button>
+    <div class="plates-bar" id="platesBar"></div>
+    <button class="btn" onclick="loadAll(true)">刷新</button>
     <span class="meta" id="metaInfo">加载中...</span>
   </div>
+
   <div id="content"></div>
 </div>
 <script>
-let tab = 'limitup', subView = 'plate', noticesData = null, limitupData = null, tdxReady = false;
+let tab = 'limitup', subView = 'wall', plateFilter = '', sortKey = 'lbc', sortAsc = false;
+let noticesData = null, limitupData = null, tdxReady = false;
 
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.style.display = 'block';
   clearTimeout(window.__toastT);
-  window.__toastT = setTimeout(() => { el.style.display = 'none'; }, 1800);
+  window.__toastT = setTimeout(() => { el.style.display = 'none'; }, 1500);
 }
 
 async function switchTdx(code, name) {
   if (!tdxReady) return;
   try {
     const res = await fetch('/api/switch?code=' + encodeURIComponent(code)).then(r => r.json());
-    if (res && res.ok) showToast(`已切换通达信 → ${name} (${code})`);
-    else showToast(`切股失败: ${(res && res.err) || '未知错误'}`);
-  } catch (e) {
-    showToast('切股请求失败');
-  }
+    showToast(res && res.ok ? `通达信 → ${name} (${code})` : `切股失败`);
+  } catch (_) { showToast('切股失败'); }
 }
 
 function switchTab(t, el) {
@@ -108,6 +164,7 @@ function switchTab(t, el) {
   document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
   document.getElementById('subtabs').style.display = (t === 'limitup') ? 'flex' : 'none';
+  document.getElementById('platesBar').style.display = (t === 'limitup') ? 'flex' : 'none';
   render();
 }
 
@@ -118,17 +175,29 @@ function switchView(v, el) {
   render();
 }
 
+function togglePlate(p) {
+  plateFilter = (plateFilter === p) ? '' : p;
+  render();
+}
+
+function setSort(k) {
+  if (sortKey === k) sortAsc = !sortAsc;
+  else { sortKey = k; sortAsc = (k === 'first_time'); }
+  render();
+}
+
 async function checkHealth() {
   try {
     const h = await fetch('/health').then(r => r.json());
     tdxReady = !!(h && h.tdx_agent_ready);
-    const pill = document.getElementById('tdxPill');
+    const dot = document.getElementById('tdxDot');
+    const brand = document.getElementById('tdxBrand');
     if (tdxReady) {
-      pill.textContent = '通达信已联动 · 点击切图';
-      pill.classList.remove('off');
+      dot.classList.add('on');
+      brand.title = '已联动通达信 (' + h.tdx_agent_base + ') · 点击股名秒切主图';
     } else {
-      pill.textContent = '仅浏览模式';
-      pill.classList.add('off');
+      dot.classList.remove('on');
+      brand.title = '未检测到本地通达信网关';
     }
   } catch (_) {}
 }
@@ -149,108 +218,162 @@ function fmtPct(v) {
   return `<span class="${cls}">${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%</span>`;
 }
 
-function renderMarketStrip() {
-  const el = document.getElementById('marketStrip');
-  if (!limitupData || !limitupData.stats) { el.innerHTML = ''; return; }
-  const st = limitupData.stats;
-  const mk = limitupData.market || {};
-  const idxs = mk.indices || [];
-  let html = '';
-  for (const idx of idxs) {
-    html += `<div class="kpi"><span class="kpi-lbl">${idx.name}</span><span class="kpi-val">${fmtPct(idx.pct)}</span><span class="kpi-sub">${idx.price} · ${idx.amount_yi}亿</span></div>`;
-  }
-  if (mk.total_amount_yi > 0) {
-    html += `<div class="kpi"><span class="kpi-lbl">三市成交</span><span class="kpi-val" style="color:var(--cyan)">${mk.total_amount_yi}亿</span><span class="kpi-sub">沪深北合计</span></div>`;
-  }
-  html += `<div class="kpi"><span class="kpi-lbl">涨停家数</span><span class="kpi-val up">${st.limit_up_count}</span><span class="kpi-sub">10:${st.count_10cm} · 20:${st.count_20cm} · 30:${st.count_30cm}</span></div>`;
-  html += `<div class="kpi"><span class="kpi-lbl">炸板 / 跌停</span><span class="kpi-val"><span style="color:var(--orange)">${st.broken_count}</span> / <span class="dn">${st.limit_down_count}</span></span><span class="kpi-sub">最高 ${st.max_lbc} 板</span></div>`;
-  const srCol = st.seal_rate >= 70 ? 'up' : (st.seal_rate < 55 ? 'dn' : '');
-  html += `<div class="kpi"><span class="kpi-lbl">实时封板率</span><span class="kpi-val ${srCol}">${st.seal_rate.toFixed(1)}%</span><span class="kpi-sub">${limitupData.trade_date}</span></div>`;
-  el.innerHTML = html;
-
-  document.getElementById('btnBroken').textContent = `炸板池 (${st.broken_count})`;
-  document.getElementById('btnDown').textContent = `跌停池 (${st.limit_down_count})`;
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
 }
 
-function stockRowHTML(s) {
-  const tag20 = s.is_30cm ? '<span class="tag20">30cm</span>' : (s.is_20cm ? '<span class="tag20">20cm</span>' : '');
-  let alertTag = '';
-  if (s.seal_alert === 'drop') {
-    alertTag = `<div style="margin-top:2px"><span class="badge drop">封单${s.fund_delta_pct.toFixed(0)}%</span></div>`;
-  } else if (s.seal_alert === 'surge') {
-    alertTag = `<div style="margin-top:2px"><span class="badge surge">封单+${s.fund_delta_pct.toFixed(0)}%</span></div>`;
-  } else if (s.fund_delta_yi && Math.abs(s.fund_delta_yi) >= 0.1) {
-    const sign = s.fund_delta_yi > 0 ? '+' : '';
-    const c = s.fund_delta_yi > 0 ? 'var(--red)' : 'var(--green)';
-    alertTag = `<div class="code" style="color:${c}">${sign}${s.fund_delta_yi.toFixed(2)}亿</div>`;
+function renderTopBar() {
+  if (!limitupData || !limitupData.stats) return;
+  const st = limitupData.stats;
+  const mk = limitupData.market || {};
+  const shortName = { '上证指数':'上证', '深证成指':'深成', '创业板指':'创指', '北证50':'北50' };
+  let mkHtml = (mk.indices || []).map(i =>
+    `<span class="mk-item"><span class="mk-name">${shortName[i.name]||i.name}</span>${fmtPct(i.pct)}</span>`
+  ).join('');
+  if (mk.total_amount_yi > 0) {
+    mkHtml += `<span class="mk-item" style="color:var(--cyan)">量 ${mk.total_amount_yi}亿</span>`;
   }
-  return `<tr>
-    <td style="white-space:nowrap"><span class="stk-link" onclick="switchTdx('${s.code}','${s.name}')">${s.name}</span>${tag20}<div class="code">${s.code} · ${s.ltsz_yi}亿</div></td>
-    <td><span class="lbc ${s.lbc>=3?'hi':(s.lbc==2?'mid':'')}">${s.board_label}</span></td>
-    <td class="num"><span class="up" style="font-weight:600">${s.price.toFixed(2)}</span><div class="code">+${s.pct.toFixed(2)}%</div></td>
-    <td class="num" style="color:var(--cyan)">${s.amount_yi>0?s.amount_yi.toFixed(2)+'亿':'--'}<div class="code">换${s.hs}%</div></td>
-    <td class="num" style="color:var(--gold)">${s.fund_yi>0?s.fund_yi.toFixed(2)+'亿':'--'}<div class="code">炸${s.zbc}次</div>${alertTag}</td>
-    <td class="num">${s.first_time}</td>
-    <td style="color:#d6dde8;font-size:12px">${s.reason}</td>
+  document.getElementById('marketInline').innerHTML = mkHtml;
+
+  const srCol = st.seal_rate >= 70 ? 'up' : (st.seal_rate < 55 ? 'dn' : '');
+  document.getElementById('statsInline').innerHTML = `
+    <span class="kpi-chip">涨停 <b class="up">${st.limit_up_count}</b> <span style="color:var(--muted)">(${st.count_10cm}/${st.count_20cm}/${st.count_30cm})</span></span>
+    <span class="kpi-chip">炸 <b style="color:var(--orange)">${st.broken_count}</b></span>
+    <span class="kpi-chip">跌 <b class="dn">${st.limit_down_count}</b></span>
+    <span class="kpi-chip">封 <b class="${srCol}">${st.seal_rate.toFixed(1)}%</b></span>
+    <span class="kpi-chip">高 <b style="color:var(--gold)">${st.max_lbc}板</b></span>
+  `;
+  document.getElementById('btnBroken').textContent = `炸板(${st.broken_count})`;
+  document.getElementById('btnDown').textContent = `跌停(${st.limit_down_count})`;
+
+  // Quick plate pills (top 10)
+  const pBar = document.getElementById('platesBar');
+  const topP = (limitupData.plates || []).slice(0, 10);
+  pBar.innerHTML = (plateFilter ? `<span class="ppill active" onclick="togglePlate('')">全部×</span>` : '') +
+    topP.map(p => `<span class="ppill ${plateFilter===p.name?'active':''}" onclick="togglePlate('${esc(p.name)}')">${esc(p.name)} ${p.count}</span>`).join('');
+}
+
+function miniRowHTML(s) {
+  const tag20 = s.is_30cm ? '<span class="t20">30</span>' : (s.is_20cm ? '<span class="t20">20</span>' : '');
+  let al = '';
+  if (s.seal_alert === 'drop') al = `<span class="al-drop">${s.fund_delta_pct.toFixed(0)}%</span>`;
+  else if (s.seal_alert === 'surge') al = `<span class="al-surge">+${s.fund_delta_pct.toFixed(0)}%</span>`;
+  const tip = esc(`${s.name} (${s.code}) | ${s.board_label} | 市值${s.ltsz_yi}亿 | 换手${s.hs}% | 炸${s.zbc}次\n题材: ${s.primary_plate}\n原因: ${s.reason}`);
+  const bCls = s.lbc >= 3 ? 'hi' : (s.lbc == 2 ? 'mid' : '');
+  const fundStr = s.fund_yi >= 10 ? s.fund_yi.toFixed(1) : (s.fund_yi > 0 ? s.fund_yi.toFixed(2) : '--');
+  const amtStr = s.amount_yi >= 10 ? s.amount_yi.toFixed(1) : (s.amount_yi > 0 ? s.amount_yi.toFixed(2) : '--');
+  const tStr = (s.first_time || '--').slice(0, 5);
+  return `<tr title="${tip}">
+    <td style="width:30%"><span class="stk" onclick="switchTdx('${s.code}','${esc(s.name)}')">${esc(s.name)}</span>${tag20}</td>
+    <td style="width:17%"><span class="lbc ${bCls}">${esc(s.board_label)}</span></td>
+    <td class="num" style="width:22%;color:var(--gold)">${fundStr}${al}</td>
+    <td class="num" style="width:16%;color:var(--cyan)">${amtStr}</td>
+    <td class="num" style="width:15%;color:${tStr==='09:25'?'var(--gold)':'var(--muted)'}">${tStr}</td>
   </tr>`;
 }
 
 function render() {
-  renderMarketStrip();
+  renderTopBar();
   const q = document.getElementById('q').value.trim().toLowerCase();
   const box = document.getElementById('content');
   const meta = document.getElementById('metaInfo');
 
   if (tab === 'notices') {
-    if (!noticesData) { box.innerHTML = '<div class="card" style="padding:24px;color:var(--muted)">加载中...</div>'; return; }
-    meta.textContent = `巨潮近${noticesData.days}天 · ${noticesData.count}条 · 更新于 ${noticesData.updated_at}`;
+    if (!noticesData) { box.innerHTML = '<div class="card" style="padding:14px;color:var(--muted)">加载中...</div>'; return; }
+    meta.textContent = `巨潮近${noticesData.days}天 · ${noticesData.count}条 · ${noticesData.updated_at.slice(11)}`;
     const items = (noticesData.items || []).filter(x => !q || `${x.code} ${x.name} ${x.title} ${x.board}`.toLowerCase().includes(q));
     box.innerHTML = `<div class="card"><table>
-      <thead><tr><th>发布时间</th><th>板块</th><th>股票</th><th>公告标题</th><th>原文</th></tr></thead>
+      <thead><tr><th style="width:130px">时间</th><th style="width:56px">板块</th><th style="width:135px">股票</th><th>公告标题</th><th style="width:46px">原文</th></tr></thead>
       <tbody>${items.map(x => `<tr>
-        <td style="white-space:nowrap;color:#cbd5e1">${x.time}</td>
-        <td><span class="badge">${x.board}</span></td>
-        <td style="white-space:nowrap"><span class="stk-link" onclick="switchTdx('${x.code}','${x.name}')">${x.name}</span> <span class="code">${x.code}</span></td>
-        <td>${x.title}</td>
-        <td style="white-space:nowrap">${x.url ? `<a href="${x.url}" target="_blank">PDF</a>` : '--'}</td>
+        <td style="color:var(--muted)">${x.time}</td>
+        <td><span class="cnt-b">${x.board}</span></td>
+        <td><span class="stk" onclick="switchTdx('${x.code}','${esc(x.name)}')">${esc(x.name)}</span> <span class="code">${x.code}</span></td>
+        <td title="${esc(x.title)}">${esc(x.title)}</td>
+        <td>${x.url ? `<a href="${x.url}" target="_blank">PDF</a>` : '--'}</td>
       </tr>`).join('')}</tbody></table></div>`;
     return;
   }
 
-  if (!limitupData) { box.innerHTML = '<div class="card" style="padding:24px;color:var(--muted)">加载中...</div>'; return; }
-  meta.textContent = `交易日 ${limitupData.trade_date} · 更新于 ${limitupData.updated_at} · 15s 自动刷新`;
+  if (!limitupData) { box.innerHTML = '<div class="card" style="padding:14px;color:var(--muted)">加载中...</div>'; return; }
+  meta.textContent = `${limitupData.trade_date} · ${(limitupData.updated_at||'').slice(11)} · 15s`;
 
   if (subView === 'broken') {
     const arr = (limitupData.broken_stocks || []).filter(s => !q || `${s.code} ${s.name} ${s.plate}`.toLowerCase().includes(q));
-    box.innerHTML = `<div class="card"><div class="card-hdr"><span class="card-title">实时炸板池</span><span class="badge warn">${arr.length}只</span></div><table>
-      <thead><tr><th>股票</th><th>板块</th><th class="num">现价/涨幅</th><th class="num">成交/换手</th><th class="num">炸板次数</th><th class="num">首封</th></tr></thead>
+    box.innerHTML = `<div class="card"><table>
+      <thead><tr><th style="width:140px">股票</th><th style="width:90px">板块</th><th class="num" style="width:95px">现价/涨幅</th><th class="num" style="width:75px">成交(亿)</th><th class="num" style="width:55px">换手%</th><th class="num" style="width:55px">炸次</th><th class="num" style="width:65px">首封</th></tr></thead>
       <tbody>${arr.map(s => `<tr>
-        <td><span class="stk-link" onclick="switchTdx('${s.code}','${s.name}')">${s.name}</span> <span class="code">${s.code} · ${s.ltsz_yi}亿</span></td>
-        <td><span class="badge">${s.plate || '--'}</span></td>
-        <td class="num">${s.price.toFixed(2)} (${fmtPct(s.pct)})</td>
-        <td class="num" style="color:var(--cyan)">${s.amount_yi.toFixed(2)}亿 <span class="code">换${s.hs}%</span></td>
-        <td class="num" style="color:var(--orange)">${s.zbc}次</td>
-        <td class="num">${s.first_time}</td>
-      </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted);padding:18px">暂无炸板股</td></tr>'}</tbody></table></div>`;
+        <td><span class="stk" onclick="switchTdx('${s.code}','${esc(s.name)}')">${esc(s.name)}</span> <span class="code">${s.code}</span></td>
+        <td style="color:#cbd5e1">${esc(s.plate||'--')}</td>
+        <td class="num">${s.price.toFixed(2)} ${fmtPct(s.pct)}</td>
+        <td class="num" style="color:var(--cyan)">${s.amount_yi.toFixed(2)}</td>
+        <td class="num" style="color:var(--muted)">${s.hs}%</td>
+        <td class="num" style="color:var(--orange)">${s.zbc}</td>
+        <td class="num" style="color:var(--muted)">${(s.first_time||'--').slice(0,5)}</td>
+      </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted);padding:10px">暂无炸板股</td></tr>'}</tbody></table></div>`;
     return;
   }
 
   if (subView === 'down') {
     const arr = (limitupData.limit_down_stocks || []).filter(s => !q || `${s.code} ${s.name} ${s.plate}`.toLowerCase().includes(q));
-    box.innerHTML = `<div class="card"><div class="card-hdr"><span class="card-title">实时跌停池</span><span class="badge drop">${arr.length}只</span></div><table>
-      <thead><tr><th>股票</th><th>板块</th><th class="num">现价/涨幅</th><th class="num">封跌停额</th><th class="num">成交/换手</th><th class="num">连续跌停</th></tr></thead>
+    box.innerHTML = `<div class="card"><table>
+      <thead><tr><th style="width:140px">股票</th><th style="width:90px">板块</th><th class="num" style="width:95px">现价/涨幅</th><th class="num" style="width:75px">封跌停(亿)</th><th class="num" style="width:75px">成交(亿)</th><th class="num" style="width:55px">换手%</th><th class="num" style="width:55px">连跌</th></tr></thead>
       <tbody>${arr.map(s => `<tr>
-        <td><span class="stk-link" onclick="switchTdx('${s.code}','${s.name}')">${s.name}</span> <span class="code">${s.code} · ${s.ltsz_yi}亿</span></td>
-        <td><span class="badge">${s.plate || '--'}</span></td>
-        <td class="num">${s.price.toFixed(2)} (${fmtPct(s.pct)})</td>
-        <td class="num dn" style="font-weight:700">${s.fund_yi.toFixed(2)}亿</td>
-        <td class="num" style="color:var(--cyan)">${s.amount_yi.toFixed(2)}亿 <span class="code">换${s.hs}%</span></td>
-        <td class="num">${s.days}天</td>
-      </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted);padding:18px">当前零跌停</td></tr>'}</tbody></table></div>`;
+        <td><span class="stk" onclick="switchTdx('${s.code}','${esc(s.name)}')">${esc(s.name)}</span> <span class="code">${s.code}</span></td>
+        <td style="color:#cbd5e1">${esc(s.plate||'--')}</td>
+        <td class="num">${s.price.toFixed(2)} ${fmtPct(s.pct)}</td>
+        <td class="num dn" style="font-weight:700">${s.fund_yi.toFixed(2)}</td>
+        <td class="num" style="color:var(--cyan)">${s.amount_yi.toFixed(2)}</td>
+        <td class="num" style="color:var(--muted)">${s.hs}%</td>
+        <td class="num dn">${s.days}天</td>
+      </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted);padding:10px">当前零跌停</td></tr>'}</tbody></table></div>`;
     return;
   }
 
-  const stocks = (limitupData.stocks || []).filter(s => !q || `${s.code} ${s.name} ${s.primary_plate} ${(s.other_plates||[]).join(' ')} ${s.reason}`.toLowerCase().includes(q));
+  const stocks = (limitupData.stocks || []).filter(s => {
+    if (plateFilter && s.primary_plate !== plateFilter) return false;
+    if (q && !`${s.code} ${s.name} ${s.primary_plate} ${(s.other_plates||[]).join(' ')} ${s.reason}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  if (subView === 'table') {
+    const sorted = [...stocks].sort((a, b) => {
+      let va = a[sortKey], vb = b[sortKey];
+      if (typeof va === 'string') return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      return sortAsc ? (va - vb) : (vb - va);
+    });
+    box.innerHTML = `<div class="card"><table>
+      <thead><tr>
+        <th style="width:118px">股票</th>
+        <th style="width:92px">主线题材</th>
+        <th class="sortable" style="width:66px" onclick="setSort('lbc')">连板▾</th>
+        <th class="num sortable" style="width:78px" onclick="setSort('fund_yi')">封单(亿)▾</th>
+        <th class="num sortable" style="width:68px" onclick="setSort('amount_yi')">成交(亿)▾</th>
+        <th class="num" style="width:52px">换手%</th>
+        <th class="num sortable" style="width:54px" onclick="setSort('first_time')">首封▾</th>
+        <th class="num" style="width:36px">炸</th>
+        <th>涨停原因（悬停看全文）</th>
+      </tr></thead>
+      <tbody>${sorted.map(s => {
+        const tag20 = s.is_30cm ? '<span class="t20">30</span>' : (s.is_20cm ? '<span class="t20">20</span>' : '');
+        const bCls = s.lbc >= 3 ? 'hi' : (s.lbc == 2 ? 'mid' : '');
+        let al = '';
+        if (s.seal_alert === 'drop') al = `<span class="al-drop">${s.fund_delta_pct.toFixed(0)}%</span>`;
+        else if (s.seal_alert === 'surge') al = `<span class="al-surge">+${s.fund_delta_pct.toFixed(0)}%</span>`;
+        return `<tr>
+          <td><span class="stk" onclick="switchTdx('${s.code}','${esc(s.name)}')">${esc(s.name)}</span>${tag20} <span class="code">${s.code}</span></td>
+          <td style="color:#cbd5e1">${esc(s.primary_plate)}</td>
+          <td><span class="lbc ${bCls}">${esc(s.board_label)}</span></td>
+          <td class="num" style="color:var(--gold)">${s.fund_yi>0?s.fund_yi.toFixed(2):'--'}${al}</td>
+          <td class="num" style="color:var(--cyan)">${s.amount_yi>0?s.amount_yi.toFixed(2):'--'}</td>
+          <td class="num" style="color:var(--muted)">${s.hs}</td>
+          <td class="num" style="color:${(s.first_time||'').startsWith('09:25')?'var(--gold)':'var(--muted)'}">${(s.first_time||'--').slice(0,5)}</td>
+          <td class="num" style="color:${s.zbc>0?'var(--orange)':'#475569'}">${s.zbc}</td>
+          <td style="color:#b8c4d6" title="${esc(s.reason)}">${esc(s.reason)}</td>
+        </tr>`;
+      }).join('')}</tbody></table></div>`;
+    return;
+  }
+
   if (subView === 'lbc') {
     const byLbc = new Map();
     for (const s of stocks) {
@@ -258,15 +381,16 @@ function render() {
       byLbc.get(s.lbc).push(s);
     }
     const groups = Array.from(byLbc.entries()).sort((a,b) => b[0] - a[0]);
-    box.innerHTML = groups.map(([lbc, arr]) => `
+    box.innerHTML = `<div class="grid-wall">${groups.map(([lbc, arr]) => `
       <div class="card">
-        <div class="card-hdr"><span class="card-title">${lbc === 1 ? '首板' : lbc + '连板'}</span><span class="badge">${arr.length}只</span></div>
-        <table><thead><tr><th>股票</th><th>连板</th><th class="num">现价/涨幅</th><th class="num">成交/换手</th><th class="num">封单/预警</th><th class="num">首封</th><th>涨停原因</th></tr></thead>
-        <tbody>${arr.map(stockRowHTML).join('')}</tbody></table>
-      </div>`).join('');
+        <div class="card-hdr"><span class="card-title">${lbc===1?'首板':lbc+'连板'}</span><span class="cnt-b">${arr.length}</span></div>
+        <table><thead><tr><th style="width:30%">股票</th><th style="width:17%">板</th><th class="num" style="width:22%">封单</th><th class="num" style="width:16%">成交</th><th class="num" style="width:15%">首封</th></tr></thead>
+        <tbody>${arr.map(miniRowHTML).join('')}</tbody></table>
+      </div>`).join('')}</div>`;
     return;
   }
 
+  // Default: 'wall' (3-column dense Masonry by plate)
   const byPlate = new Map();
   for (const s of stocks) {
     if (!byPlate.has(s.primary_plate)) byPlate.set(s.primary_plate, []);
@@ -274,18 +398,18 @@ function render() {
   }
   const reasonMap = Object.fromEntries((limitupData.plates || []).map(p => [p.name, p.reason]));
   const groups = Array.from(byPlate.entries()).sort((a,b) => b[1].length - a[1].length);
-  box.innerHTML = groups.map(([pname, arr]) => `
+  box.innerHTML = `<div class="grid-wall">${groups.map(([pname, arr]) => `
     <div class="card">
       <div class="card-hdr">
-        <span class="card-title">${pname}</span>
-        <span class="badge">${arr.length}只</span>
-        ${reasonMap[pname] ? `<span class="reason">催化：${reasonMap[pname]}</span>` : ''}
+        <span class="card-title">${esc(pname)}</span>
+        <span class="cnt-b">${arr.length}</span>
+        ${reasonMap[pname] ? `<span class="card-reason" title="${esc(reasonMap[pname])}">${esc(reasonMap[pname])}</span>` : ''}
       </div>
       <table>
-        <thead><tr><th>股票</th><th>连板</th><th class="num">现价/涨幅</th><th class="num">成交/换手</th><th class="num">封单/预警</th><th class="num">首封</th><th>涨停原因</th></tr></thead>
-        <tbody>${arr.map(stockRowHTML).join('')}</tbody>
+        <thead><tr><th style="width:30%">股票</th><th style="width:17%">板</th><th class="num" style="width:22%">封单</th><th class="num" style="width:16%">成交</th><th class="num" style="width:15%">首封</th></tr></thead>
+        <tbody>${arr.map(miniRowHTML).join('')}</tbody>
       </table>
-    </div>`).join('');
+    </div>`).join('')}</div>`;
 }
 
 checkHealth();
