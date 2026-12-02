@@ -212,37 +212,37 @@ QString HudOverlay::toEastmoneySecid(const QString &key) {
 }
 
 void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
-    const QString secid = toEastmoneySecid(key);
-    if (secid.isEmpty() || m_emBackfillInFlight.contains(key)) return;
+    const QString sym = toTencentSymbol(key);
+    if (sym.isEmpty() || m_emBackfillInFlight.contains(key)) return;
     m_emBackfillInFlight.insert(key);
 
+    // Use Tencent daily kline API (much more reliable than push2his.eastmoney.com which rate-limits)
     const QString urlStr = QString(
-        "https://push2his.eastmoney.com/api/qt/stock/kline/get?"
-        "secid=%1&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=0&end=20500101&lmt=45").arg(secid);
+        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%1,day,,,45,qfq").arg(sym);
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(6000);
     req.setRawHeader("User-Agent", "Mozilla/5.0");
-    req.setRawHeader("Referer", "https://quote.eastmoney.com/");
     QNetworkReply *reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, isIndex]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex]() {
         m_emBackfillInFlight.remove(key);
         const QByteArray raw = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
         if (!ok || raw.isEmpty()) return;
 
-        const QJsonObject data = QJsonDocument::fromJson(raw).object().value("data").toObject();
-        const QJsonArray klines = data.value("klines").toArray();
+        const QJsonObject symObj = QJsonDocument::fromJson(raw).object().value("data").toObject().value(sym).toObject();
+        QJsonArray klines = symObj.value("qfqday").toArray();
+        if (klines.isEmpty()) klines = symObj.value("day").toArray();
         QVector<DailyBarLite> bars;
         bars.reserve(klines.size());
         const int todayInt = QDate::currentDate().toString("yyyyMMdd").toInt();
         int latestHist = 0;
 
         for (const QJsonValue &v : klines) {
-            const QStringList parts = v.toString().split(',');
-            if (parts.size() < 2) continue;
-            const int dt = QString(parts[0]).remove('-').toInt();
-            const double cl = parts[1].toDouble();
+            const QJsonArray row = v.toArray();
+            if (row.size() < 3) continue;
+            const int dt = row[0].toString().remove('-').toInt();
+            const double cl = row[2].toString().toDouble();
             if (dt > 0 && cl > 0) {
                 bars.append({dt, cl});
                 if (dt < todayInt && dt > latestHist) latestHist = dt;
