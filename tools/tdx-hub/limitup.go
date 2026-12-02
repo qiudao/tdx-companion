@@ -301,6 +301,16 @@ func fetchTencentBid1Yi(client *http.Client, codes []string) map[string]float64 
 	return res
 }
 
+func isHuaweiConcept(primaryPlate string, otherPlates []string, reason string) bool {
+	hay := primaryPlate + " " + strings.Join(otherPlates, " ") + " " + reason
+	for _, kw := range []string{"华为", "昇腾", "鸿蒙", "欧拉", "海思", "鲲鹏", "盘古"} {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func fetchMarketOverview(client *http.Client) MarketOverview {
 	var resp emIndexResp
 	urlStr := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f3,f6,f12,f14&secids=1.000001,0.399001,0.399006,0.899050"
@@ -514,6 +524,15 @@ func fetchLimitUp() (*LimitUpPayload, error) {
 		if reason == "" {
 			reason = "暂无详细涨停说明"
 		}
+		if isHuaweiConcept(primaryPlate, otherPlates, reason) && primaryPlate != "华为概念" {
+			if primaryPlate != "" && !strings.HasPrefix(primaryPlate, "其他") {
+				otherPlates = append([]string{primaryPlate}, otherPlates...)
+			}
+			primaryPlate = "华为概念"
+			if plateReasons["华为概念"] == "" {
+				plateReasons["华为概念"] = "华为昇腾 / 鸿蒙 / 海思 / 鲲鹏全产业链聚合"
+			}
+		}
 		zbc := it.BreakLimitUpTimes
 		if hasEm && em.Zbc > zbc {
 			zbc = em.Zbc
@@ -650,6 +669,11 @@ func fetchLimitUp() (*LimitUpPayload, error) {
 		})
 	}
 	sort.Slice(plates, func(i, j int) bool {
+		hi := plates[i].Name == "华为概念"
+		hj := plates[j].Name == "华为概念"
+		if hi != hj {
+			return hi
+		}
 		oi := strings.HasPrefix(plates[i].Name, "其他")
 		oj := strings.HasPrefix(plates[j].Name, "其他")
 		if oi != oj {

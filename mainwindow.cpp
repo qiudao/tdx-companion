@@ -913,6 +913,8 @@ void MainWindow::rebuildLimitUpTable() {
             QVector<QPair<QString, int>> pOrder;
             for (auto it = byPlate.begin(); it != byPlate.end(); ++it) pOrder.append({it.key(), it.value().size()});
             std::sort(pOrder.begin(), pOrder.end(), [](const auto &a, const auto &b) {
+                bool ha = (a.first == "华为概念"), hb = (b.first == "华为概念");
+                if (ha != hb) return ha;
                 bool oa = a.first.startsWith("其他"), ob = b.first.startsWith("其他");
                 if (oa != ob) return !oa;
                 if (a.second != b.second) return a.second > b.second;

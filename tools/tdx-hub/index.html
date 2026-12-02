@@ -397,7 +397,11 @@ function render() {
     byPlate.get(s.primary_plate).push(s);
   }
   const reasonMap = Object.fromEntries((limitupData.plates || []).map(p => [p.name, p.reason]));
-  const groups = Array.from(byPlate.entries()).sort((a,b) => b[1].length - a[1].length);
+  const groups = Array.from(byPlate.entries()).sort((a,b) => {
+    if (a[0] === '华为概念') return -1;
+    if (b[0] === '华为概念') return 1;
+    return b[1].length - a[1].length;
+  });
   box.innerHTML = `<div class="grid-wall">${groups.map(([pname, arr]) => `
     <div class="card">
       <div class="card-hdr">
