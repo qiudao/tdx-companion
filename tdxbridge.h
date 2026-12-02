@@ -71,6 +71,7 @@ public:
     QStringList peersInCategory(const QString &category) const;
     QStringList allCategories() const;
     void setStockCategory(const QString &stockKey, const QString &newCategory);
+    bool addToWatchlist(const QString &stockKey, const QString &stockName, const QString &category, QString &errMsg);
 
     // Name <-> key
     QString stockName(const QString &stockKey) const;

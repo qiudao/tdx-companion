@@ -257,6 +257,88 @@ void TdxBridge::setStockCategory(const QString &stockKey, const QString &newCate
     saveCustomCategories();
 }
 
+bool TdxBridge::addToWatchlist(const QString &stockKey, const QString &stockName, const QString &category, QString &errMsg) {
+    if (stockKey.size() != 7) {
+        errMsg = "无效股票代码";
+        return false;
+    }
+    if (m_vmIp.isEmpty() && !detectVmIp()) {
+        errMsg = "未检测到运行中的 Windows 虚拟机";
+        return false;
+    }
+
+    // 1. 先拉取 Windows 端最新 zxg.blk，避免覆盖用户在通达信里刚手动 Ctrl+D 加入的自选股
+    QByteArray curRaw;
+    {
+        QUrl url(QString("http://%1:19876/file?name=zxg.blk").arg(m_vmIp));
+        QNetworkReply *reply = m_nam->get(QNetworkRequest(url));
+        QEventLoop loop;
+        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (reply->error() == QNetworkReply::NoError) {
+            curRaw = reply->readAll();
+        }
+        reply->deleteLater();
+    }
+
+    QStringList keys;
+    if (!curRaw.isEmpty()) {
+        const QStringList lines = QString::fromLatin1(curRaw).split('\n', Qt::SkipEmptyParts);
+        for (const QString &rawLine : lines) {
+            const QString k = rawLine.trimmed();
+            if (k.size() == 7 && !keys.contains(k)) keys.append(k);
+        }
+    } else {
+        keys = m_zxgKeys;
+    }
+
+    if (!keys.contains(stockKey)) {
+        keys.append(stockKey);
+    }
+
+    // 2. 构造标准通达信 .blk 内容并写回 win-agent
+    QByteArray out = "\r\n";
+    for (const QString &k : keys) {
+        out.append(k.toLatin1());
+        out.append("\r\n");
+    }
+
+    {
+        QUrl url(QString("http://%1:19876/blk?name=zxg").arg(m_vmIp));
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+        QNetworkReply *reply = m_nam->post(req, out);
+        QEventLoop loop;
+        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (reply->error() != QNetworkReply::NoError) {
+            errMsg = "写入 zxg.blk 失败: " + reply->errorString();
+            reply->deleteLater();
+            return false;
+        }
+        reply->deleteLater();
+    }
+
+    // 3. 同步更新本地缓存与内存字典（立即可作为最高优先级自选分类生效）
+    const QString cachePath = QDir::homePath() + "/.tdx_companion_cache/zxg.blk";
+    QFile cf(cachePath);
+    if (cf.open(QIODevice::WriteOnly)) {
+        cf.write(out);
+    }
+
+    m_zxgKeys = keys;
+    if (!stockName.isEmpty() && !m_keyToName.contains(stockKey)) {
+        m_keyToName[stockKey] = stockName;
+        m_nameToKey[stockName] = stockKey;
+    }
+    const QString finalCat = category.trimmed().isEmpty() ? autoClassify(stockKey.mid(1), stockName) : category.trimmed();
+    m_stockToCat[stockKey] = finalCat;
+    saveCustomCategories();
+    return true;
+}
+
 bool TdxBridge::startWatcher(QString &errMsg) {
     if (!detectVmIp()) {
         errMsg = "未检测到运行中的 Parallels Windows 虚拟机";

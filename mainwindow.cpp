@@ -10,11 +10,17 @@
 #include <QShortcut>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QUrl>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <algorithm>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_autoTimer(new QTimer(this)),
-      m_limitUpTimer(new QTimer(this)) {
+    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_hotNam(new QNetworkAccessManager(this)),
+      m_autoTimer(new QTimer(this)), m_limitUpTimer(new QTimer(this)) {
     setWindowTitle("通达信同类自选");
     setupUi();
     applyTdxClassicTheme();
@@ -49,6 +55,21 @@ MainWindow::MainWindow(QWidget *parent)
     auto *scLimitUp = new QShortcut(QKeySequence("Ctrl+L"), this);
     connect(scLimitUp, &QShortcut::activated, this, [this]() {
         m_btnLimitUp->setChecked(!m_btnLimitUp->isChecked());
+    });
+
+    // Cmd+D: quick add current stock to Tongdaxin watchlist (zxg.blk) under its hottest board
+    auto *scAddZxg = new QShortcut(QKeySequence("Ctrl+D"), this);
+    connect(scAddZxg, &QShortcut::activated, this, [this]() {
+        if (m_activeStockKey.isEmpty()) return;
+        QString nm = m_bridge->stockName(m_activeStockKey);
+        if (nm.isEmpty()) {
+            for (const auto &it : m_hotPeers) { if (it.key == m_activeStockKey) { nm = it.name; break; } }
+        }
+        QString cat;
+        if (m_hotFallbackActive && !m_hotBoards.isEmpty() && m_hotBoardIdx >= 0 && m_hotBoardIdx < m_hotBoards.size()) {
+            cat = m_hotBoards[m_hotBoardIdx].name;
+        }
+        addStockToWatchlistWithCategory(m_activeStockKey, nm, cat);
     });
 
     // Cmd+B shortcut toggles Frameless Embedded Mode (Scheme 1 <-> Scheme 2)
@@ -127,6 +148,8 @@ void MainWindow::setupUi() {
     m_categoryLbl = new QLabel("[--]");
     m_categoryLbl->setStyleSheet("color: #00FFFF; font-size: 12px; font-weight: bold; border: none; background: transparent;");
     m_categoryLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_categoryLbl->installEventFilter(this);
+    m_categoryLbl->setToolTip("非自选股热板块状态下点击可切换关联题材");
 
     hdrLay->addWidget(m_stockTitleLbl, 1);
     hdrLay->addWidget(m_categoryLbl);
@@ -540,14 +563,38 @@ void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &s
 
     if (m_lockCategory || !m_followEnabled || stockKey == m_selfSwitchedKey) {
         if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
-        rebuildPeerTable();
+        if (m_hotFallbackActive) {
+            if (m_hud) {
+                HudSnapshot snap;
+                snap.stockKey = stockKey;
+                snap.stockName = stockName;
+                snap.category = m_categoryLbl->text();
+                m_hud->setAgentVmIp(m_bridge->vmIp());
+                m_hud->updateSnapshot(snap);
+                m_hud->requestDeviations({stockKey});
+            }
+            m_quoteReqToken++;
+            m_bridge->fetchQuotes({stockKey}, m_quoteReqToken);
+            rebuildHotFallbackTable();
+        } else {
+            rebuildPeerTable();
+        }
         return;
     }
 
-    displayCategory(m_bridge->categoryForStock(stockKey));
+    // 核心优先级：已在自选股中 → 最高优先级，显示用户手动维护的同类自选分类
+    if (m_bridge->isInWatchlist(stockKey)) {
+        m_hotFallbackActive = false;
+        m_categoryLbl->setStyleSheet("color: #00FFFF; font-size: 12px; font-weight: bold; border: none; background: transparent;");
+        displayCategory(m_bridge->categoryForStock(stockKey));
+    } else {
+        // 非自选股 → 自动无感识别最热最相关板块并展示强势股 Top 15
+        showHotSectorFallback(stockKey);
+    }
 }
 
 void MainWindow::displayCategory(const QString &category) {
+    m_hotFallbackActive = false;
     m_curCategory = category;
     QStringList peers = m_bridge->peersInCategory(category);
     if (!m_activeStockKey.isEmpty() && !peers.contains(m_activeStockKey)) {
@@ -574,7 +621,7 @@ void MainWindow::displayCategory(const QString &category) {
 }
 
 void MainWindow::onRefreshPeers() {
-    if (m_limitUpMode) {
+    if (m_limitUpMode || m_hotFallbackActive) {
         if (!m_activeStockKey.isEmpty()) {
             m_quoteReqToken++;
             m_bridge->fetchQuotes({m_activeStockKey}, m_quoteReqToken);
@@ -593,7 +640,7 @@ void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQu
     if (m_hud) {
         m_hud->updateLiveQuotes(quotes);
     }
-    if (m_limitUpMode) return;
+    if (m_limitUpMode || m_hotFallbackActive) return;
     for (auto it = quotes.begin(); it != quotes.end(); ++it) {
         m_peerQuotes[it.key()] = it.value();
     }
@@ -601,7 +648,7 @@ void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQu
 }
 
 void MainWindow::rebuildPeerTable() {
-    if (m_limitUpMode) return;
+    if (m_limitUpMode || m_hotFallbackActive) return;
     QVector<PeerQuote> list;
     list.reserve(m_peerQuotes.size());
     double sumPct = 0.0;
@@ -1046,6 +1093,9 @@ void MainWindow::switchToPeer(const QString &peerKey) {
         if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.zbList) { if (it.key == peerKey) { nm = it.name; break; } }
         if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.dtList) { if (it.key == peerKey) { nm = it.name; break; } }
     }
+    if (nm.isEmpty() && m_hotFallbackActive) {
+        for (const auto &it : m_hotPeers) { if (it.key == peerKey) { nm = it.name; break; } }
+    }
     m_stockTitleLbl->setText(QString("%1 %2").arg(nm, peerKey.mid(1)));
     m_bridge->switchTdxStock(peerKey);
     if (m_limitUpMode) {
@@ -1061,6 +1111,19 @@ void MainWindow::switchToPeer(const QString &peerKey) {
         m_quoteReqToken++;
         m_bridge->fetchQuotes({peerKey}, m_quoteReqToken);
         rebuildLimitUpTable();
+    } else if (m_hotFallbackActive) {
+        if (m_hud) {
+            HudSnapshot snap;
+            snap.stockKey = peerKey;
+            snap.stockName = nm;
+            snap.category = m_categoryLbl->text();
+            m_hud->setAgentVmIp(m_bridge->vmIp());
+            m_hud->updateSnapshot(snap);
+            m_hud->requestDeviations({peerKey});
+        }
+        m_quoteReqToken++;
+        m_bridge->fetchQuotes({peerKey}, m_quoteReqToken);
+        rebuildHotFallbackTable();
     } else {
         rebuildPeerTable();
     }
@@ -1108,18 +1171,42 @@ void MainWindow::onTableContextMenu(const QPoint &pos) {
     } else if (row >= 0) {
         if (auto *it = m_peerTable->item(row, 0)) {
             const QString key = it->data(Qt::UserRole).toString();
-            QMenu *catMenu = menu.addMenu("调整所属分类");
-            const QString curCat = m_bridge->categoryForStock(key);
-            for (const QString &cat : m_bridge->allCategories()) {
-                QAction *act = catMenu->addAction(cat);
-                act->setCheckable(true);
-                act->setChecked(cat == curCat);
-                connect(act, &QAction::triggered, this, [this, key, cat]() {
-                    m_bridge->setStockCategory(key, cat);
-                    displayCategory(m_curCategory);
+            const QString nm = it->text();
+            if (!m_bridge->isInWatchlist(key)) {
+                QString hotCat;
+                if (m_hotFallbackActive && !m_hotBoards.isEmpty() && m_hotBoardIdx >= 0 && m_hotBoardIdx < m_hotBoards.size()) {
+                    hotCat = m_hotBoards[m_hotBoardIdx].name;
+                }
+                const QString defaultLabel = hotCat.isEmpty()
+                    ? QString("+ 加入通达信自选 (%1)").arg(nm)
+                    : QString("+ 加入自选 [%1] (%2)").arg(hotCat, nm);
+                menu.addAction(defaultLabel, [this, key, nm, hotCat]() {
+                    addStockToWatchlistWithCategory(key, nm, hotCat);
                 });
+                QMenu *addToCatMenu = menu.addMenu("加入自选并归入已有分类");
+                for (const QString &cat : m_bridge->allCategories()) {
+                    addToCatMenu->addAction(cat, [this, key, nm, cat]() {
+                        addStockToWatchlistWithCategory(key, nm, cat);
+                    });
+                }
+                if (m_hotFallbackActive && m_hotBoards.size() > 1) {
+                    menu.addAction("切换下一个关联热板块", [this]() { cycleHotFallbackBoard(); });
+                }
+                menu.addSeparator();
+            } else {
+                QMenu *catMenu = menu.addMenu("调整所属分类");
+                const QString curCat = m_bridge->categoryForStock(key);
+                for (const QString &cat : m_bridge->allCategories()) {
+                    QAction *act = catMenu->addAction(cat);
+                    act->setCheckable(true);
+                    act->setChecked(cat == curCat);
+                    connect(act, &QAction::triggered, this, [this, key, cat]() {
+                        m_bridge->setStockCategory(key, cat);
+                        displayCategory(m_curCategory);
+                    });
+                }
+                menu.addSeparator();
             }
-            menu.addSeparator();
         }
     }
 
@@ -1143,6 +1230,13 @@ void MainWindow::onTableContextMenu(const QPoint &pos) {
 }
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+    // Click category label in hot-fallback state cycles related hot boards
+    if (obj == m_categoryLbl && event->type() == QEvent::MouseButtonPress) {
+        if (m_hotFallbackActive && !m_limitUpMode) {
+            cycleHotFallbackBoard();
+            return true;
+        }
+    }
     // Double-click header bar toggles Frameless <-> Framed mode
     if (obj == m_headerBar && event->type() == QEvent::MouseButtonDblClick) {
         m_btnFrameless->setChecked(!m_btnFrameless->isChecked());
@@ -1167,4 +1261,260 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
         }
     }
     return QMainWindow::eventFilter(obj, event);
+}
+
+// ============================================================================
+// 非自选股自动最热相关板块兜底 + 一键加自选 (自选股始终最高优先级)
+// ============================================================================
+
+bool MainWindow::isNoiseHotBoard(const QString &name) {
+    static const QStringList noise = {
+        "融资融券", "深股通", "沪股通", "转融券", "昨日涨停", "昨日连板",
+        "昨日触板", "百元股", "亏损股", "微盘股", "ST股", "破净股",
+        "高股息", "MSCI", "富时", "标普", "证金", "社保", "基金重仓",
+        "机构重仓", "QFII", "AH股", "板块", "低价股", "预盈预增",
+        "预亏预减", "送转", "次新", "含可转债", "深成", "中证",
+        "创业板综", "上证", "深证", "标准普尔", "注册制", "股权激励",
+        "参股", "回购", "增持", "举牌", "独角兽", "专精特新"
+    };
+    for (const QString &kw : noise) {
+        if (name.contains(kw, Qt::CaseInsensitive)) return true;
+    }
+    return false;
+}
+
+QString MainWindow::codeToTdxKey(const QString &code) {
+    if (code.startsWith('6')) return "1" + code;
+    if (code.startsWith('4') || code.startsWith('8') || code.startsWith('9')) return "2" + code;
+    return "0" + code;
+}
+
+void MainWindow::showHotSectorFallback(const QString &stockKey) {
+    if (stockKey.size() != 7) return;
+    m_hotFallbackActive = true;
+    m_hotSourceKey = stockKey;
+    m_categoryLbl->setStyleSheet("color: #FFA726; font-size: 12px; font-weight: bold; border: none; background: transparent;");
+
+    if (m_hud) {
+        HudSnapshot snap;
+        snap.stockKey = stockKey;
+        snap.stockName = m_bridge->stockName(stockKey);
+        snap.category = "热板块识别中";
+        m_hud->setAgentVmIp(m_bridge->vmIp());
+        m_hud->updateSnapshot(snap);
+        m_hud->requestDeviations({stockKey});
+    }
+
+    if (m_hotBoardsCache.contains(stockKey) && !m_hotBoardsCache[stockKey].isEmpty()) {
+        m_hotBoards = m_hotBoardsCache[stockKey];
+        m_hotBoardIdx = 0;
+        fetchHotPeersForBoard(m_hotBoards[0]);
+        return;
+    }
+
+    const int seq = ++m_hotReqSeq;
+    const QString code = stockKey.mid(1);
+    const QString secPrefix = (stockKey.startsWith('1') || code.startsWith('6')) ? "1" : "0";
+    m_categoryLbl->setText("[热·识别中]");
+    m_statusLbl->setText("非自选 · 正在识别最热板块...");
+
+    const QString urlStr = QString("https://push2.eastmoney.com/api/qt/slist/get"
+                                   "?fltt=2&invt=2&fields=f12,f14,f3&secid=%1.%2&spt=3&pi=0&po=1&np=1&pz=60")
+                               .arg(secPrefix, code);
+    QNetworkRequest req{QUrl(urlStr)};
+    req.setRawHeader("User-Agent", "Mozilla/5.0");
+    req.setTransferTimeout(7000);
+
+    QNetworkReply *reply = m_hotNam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, stockKey, seq]() {
+        reply->deleteLater();
+        if (seq != m_hotReqSeq || !m_hotFallbackActive || m_limitUpMode) return;
+
+        if (reply->error() != QNetworkReply::NoError) {
+            m_statusLbl->setText("热板块识别失败，回退自选分类");
+            m_hotFallbackActive = false;
+            displayCategory(m_bridge->categoryForStock(stockKey));
+            return;
+        }
+
+        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QJsonArray diff = doc.object().value("data").toObject().value("diff").toArray();
+
+        QVector<HotBoardInfo> filtered, fallback;
+        for (const QJsonValue &v : diff) {
+            QJsonObject o = v.toObject();
+            QString bc = o.value("f12").toString();
+            QString bn = o.value("f14").toString();
+            double bp = o.value("f3").toDouble(0.0);
+            if (bc.isEmpty() || bn.isEmpty()) continue;
+            HotBoardInfo info{bc, bn, bp};
+            fallback.append(info);
+            if (!isNoiseHotBoard(bn)) filtered.append(info);
+        }
+        if (filtered.isEmpty()) filtered = fallback;
+        if (filtered.isEmpty()) {
+            m_hotFallbackActive = false;
+            displayCategory(m_bridge->categoryForStock(stockKey));
+            return;
+        }
+
+        std::sort(filtered.begin(), filtered.end(), [](const HotBoardInfo &a, const HotBoardInfo &b) {
+            return a.pct > b.pct;
+        });
+        if (filtered.size() > 6) filtered.resize(6);
+
+        m_hotBoardsCache[stockKey] = filtered;
+        m_hotBoards = filtered;
+        m_hotBoardIdx = 0;
+        fetchHotPeersForBoard(m_hotBoards[0]);
+    });
+}
+
+void MainWindow::cycleHotFallbackBoard() {
+    if (!m_hotFallbackActive || m_hotBoards.size() <= 1) return;
+    m_hotBoardIdx = (m_hotBoardIdx + 1) % m_hotBoards.size();
+    fetchHotPeersForBoard(m_hotBoards[m_hotBoardIdx]);
+}
+
+void MainWindow::fetchHotPeersForBoard(const HotBoardInfo &board) {
+    const int seq = ++m_hotReqSeq;
+    m_categoryLbl->setText(QString("[热·%1]").arg(board.name));
+    m_statusLbl->setText(QString("非自选 · %1 (%2%3%) · ⌘D加自选")
+                             .arg(board.name, board.pct >= 0 ? "+" : "")
+                             .arg(board.pct, 0, 'f', 1));
+
+    const QString urlStr = QString("https://push2.eastmoney.com/api/qt/clist/get"
+                                   "?pn=1&pz=20&po=1&np=1&fltt=2&invt=2&fid=f3&fs=b:%1"
+                                   "&fields=f12,f14,f2,f3,f6,f109")
+                               .arg(board.code);
+    QNetworkRequest req{QUrl(urlStr)};
+    req.setRawHeader("User-Agent", "Mozilla/5.0");
+    req.setTransferTimeout(7000);
+
+    QNetworkReply *reply = m_hotNam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, board, seq]() {
+        reply->deleteLater();
+        if (seq != m_hotReqSeq || !m_hotFallbackActive || m_limitUpMode) return;
+        if (reply->error() != QNetworkReply::NoError) return;
+
+        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QJsonArray diff = doc.object().value("data").toObject().value("diff").toArray();
+
+        m_hotPeers.clear();
+        for (const QJsonValue &v : diff) {
+            QJsonObject o = v.toObject();
+            QString code = o.value("f12").toString();
+            QString name = o.value("f14").toString();
+            if (code.isEmpty() || !o.value("f2").isDouble()) continue;
+            double price = o.value("f2").toDouble(0.0);
+            double amt = o.value("f6").toDouble(0.0);
+            if (price <= 0.0 || amt <= 0.0) continue;
+
+            HotPeerItem it;
+            it.code = code;
+            it.key = codeToTdxKey(code);
+            it.name = name;
+            it.price = price;
+            it.pct = o.value("f3").toDouble(0.0);
+            it.pct5d = o.value("f109").toDouble(0.0);
+            it.amtYi = amt / 1e8;
+            m_hotPeers.append(it);
+            if (m_hotPeers.size() >= 15) break;
+        }
+        rebuildHotFallbackTable();
+    });
+}
+
+void MainWindow::rebuildHotFallbackTable() {
+    if (!m_hotFallbackActive || m_limitUpMode) return;
+
+    m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
+    m_peerTable->setColumnWidth(1, 46);
+    m_peerTable->setColumnWidth(2, 52);
+    m_peerTable->setColumnWidth(3, 44);
+
+    int upCnt = 0, downCnt = 0, ztCnt = 0;
+    double sumPct = 0.0;
+    for (const auto &it : m_hotPeers) {
+        sumPct += it.pct;
+        if (it.pct > 0) upCnt++;
+        else if (it.pct < 0) downCnt++;
+        if (it.pct >= 9.8) ztCnt++;
+    }
+    const double avg = m_hotPeers.isEmpty() ? 0.0 : (sumPct / m_hotPeers.size());
+    m_statLbl->setText(QString("热板均%1%2%  涨%3/跌%4%5")
+                           .arg(avg >= 0 ? "+" : "")
+                           .arg(avg, 0, 'f', 2)
+                           .arg(upCnt)
+                           .arg(downCnt)
+                           .arg(ztCnt > 0 ? QString("  板%1").arg(ztCnt) : ""));
+
+    m_peerTable->setRowCount(m_hotPeers.size());
+    int activeRow = -1;
+    for (int i = 0; i < m_hotPeers.size(); ++i) {
+        const auto &it = m_hotPeers[i];
+        const bool isActive = (it.key == m_activeStockKey);
+        if (isActive) activeRow = i;
+
+        QColor pctColor(200, 200, 200);
+        if (it.pct > 0.001) pctColor = QColor(255, 68, 68);
+        else if (it.pct < -0.001) pctColor = QColor(0, 230, 118);
+
+        const bool inZxg = m_bridge->isInWatchlist(it.key);
+        auto *c0 = new QTableWidgetItem(inZxg ? ("★" + it.name) : it.name);
+        c0->setData(Qt::UserRole, it.key);
+        c0->setForeground(isActive ? QColor(0, 255, 255) : QColor(255, 255, 0));
+        c0->setToolTip(QString("%1 (%2) %3\n现价:%4 今日:%5% 5日:%6% 额:%7亿\n右键可一键加入通达信自选")
+                           .arg(it.name, it.code, inZxg ? "[已在自选]" : "[未在自选]")
+                           .arg(it.price, 0, 'f', 2)
+                           .arg(it.pct, 0, 'f', 2)
+                           .arg(it.pct5d, 0, 'f', 2)
+                           .arg(it.amtYi, 0, 'f', 2));
+
+        auto *c1 = new QTableWidgetItem(QString::number(it.price, 'f', 2));
+        c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c1->setForeground(pctColor);
+
+        auto *c2 = new QTableWidgetItem(QString("%1%2%").arg(it.pct >= 0 ? "+" : "").arg(it.pct, 0, 'f', 1));
+        c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c2->setForeground(pctColor);
+
+        auto *c3 = new QTableWidgetItem(QString::number(it.amtYi, 'f', 1));
+        c3->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c3->setForeground(QColor(0, 220, 220));
+
+        if (isActive) {
+            const QBrush bg(QColor(26, 53, 85));
+            c0->setBackground(bg);
+            c1->setBackground(bg);
+            c2->setBackground(bg);
+            c3->setBackground(bg);
+        }
+
+        m_peerTable->setItem(i, 0, c0);
+        m_peerTable->setItem(i, 1, c1);
+        m_peerTable->setItem(i, 2, c2);
+        m_peerTable->setItem(i, 3, c3);
+    }
+
+    if (activeRow >= 0) {
+        m_peerTable->blockSignals(true);
+        m_peerTable->selectRow(activeRow);
+        m_peerTable->blockSignals(false);
+    }
+}
+
+void MainWindow::addStockToWatchlistWithCategory(const QString &stockKey, const QString &stockName, const QString &category) {
+    QString err;
+    if (!m_bridge->addToWatchlist(stockKey, stockName, category, err)) {
+        m_statusLbl->setText("加自选失败: " + err);
+        return;
+    }
+    const QString finalCat = m_bridge->categoryForStock(stockKey);
+    m_hotFallbackActive = false;
+    m_categoryLbl->setStyleSheet("color: #00FFFF; font-size: 12px; font-weight: bold; border: none; background: transparent;");
+    displayCategory(finalCat);
+    m_statusLbl->setText(QString("已加自选 %1 -> [%2] (共%3只)")
+                             .arg(stockName.isEmpty() ? stockKey.mid(1) : stockName, finalCat)
+                             .arg(m_bridge->watchlistCount()));
 }
