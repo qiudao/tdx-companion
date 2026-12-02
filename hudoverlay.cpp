@@ -686,60 +686,53 @@ void HudOverlay::reloadMarketBreadth() {
     update();
 }
 
-// ================= K线图左上角极简双进度条异动卡片 =================
+// ================= K线图左上角无框极简双进度条异动提示 =================
 void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) const {
-    const int cardW = 308;
-    const int cardH = 60;
+    const int cardW = 228;
+    const int cardH = 34;
     const int x0 = 12;
-    const int y0 = 68; // 紧贴左上角指标文字下方
+    const int y0 = 68;
     const QColor lv = devLevelColor(d);
 
-    p.fillRect(QRectF(x0, y0, cardW, cardH), QColor(8, 8, 8, qMin(220, bgAlpha)));
-    p.setPen(QPen(QColor(lv.red(), lv.green(), lv.blue(), 175), 1.0));
-    p.drawRect(QRectF(x0, y0, cardW, cardH));
+    // Subtle translucent backdrop, zero harsh border so it blends into TDX black chart
+    p.fillRect(QRectF(x0, y0, cardW, cardH), QColor(0, 0, 0, qMin(135, bgAlpha)));
 
-    // Compact dual progress bars (10d & 30d)
-    auto drawBar = [&](int by, const QString &lbl, double val, double maxV, const QColor &col, const QString &rightTxt) {
-        QFont fLbl("PingFang SC", 10, QFont::Bold);
+    auto drawSlimBar = [&](int by, const QString &lbl, double val, double maxV, const QColor &col, const QString &rightTxt) {
+        QFont fLbl("PingFang SC", 9, QFont::Medium);
         p.setFont(fLbl);
-        p.setPen(QColor(200, 200, 200));
-        p.drawText(QRectF(x0 + 7, by, 30, 14), Qt::AlignLeft | Qt::AlignVCenter, lbl);
+        p.setPen(QColor(150, 150, 155));
+        p.drawText(QRectF(x0 + 4, by, 24, 13), Qt::AlignLeft | Qt::AlignVCenter, lbl);
 
-        const int bx = x0 + 38;
-        const int bw = 122;
-        p.fillRect(QRectF(bx, by + 2, bw, 10), QColor(26, 26, 26));
-        p.setPen(QPen(QColor(65, 20, 20), 1.0));
-        p.drawRect(QRectF(bx, by + 2, bw, 10));
+        const int bx = x0 + 30;
+        const int bw = 88;
+        p.fillRect(QRectF(bx, by + 4, bw, 5), QColor(34, 34, 38, 190));
         const double frac = qBound(0.0, val / maxV, 1.0);
-        p.fillRect(QRectF(bx + 1, by + 3, (bw - 2) * frac, 8), col);
+        if (frac > 0.0) {
+            p.fillRect(QRectF(bx, by + 4, bw * frac, 5), col);
+        }
 
+        QFont fVal("Menlo", 9, QFont::Medium);
+        p.setFont(fVal);
         p.setPen(col);
-        p.drawText(QRectF(bx + bw + 6, by, cardW - (bx - x0) - bw - 13, 14), Qt::AlignRight | Qt::AlignVCenter, rightTxt);
+        p.drawText(QRectF(bx + bw + 6, by, cardW - (bx - x0) - bw - 10, 13), Qt::AlignRight | Qt::AlignVCenter, rightTxt);
     };
 
-    const QString r10 = QString("%1%2% 价%3%4")
-        .arg(d.dev10 > 0 ? "+" : "").arg(d.dev10, 0, 'f', 1)
+    const QColor col10 = d.triggered10 ? QColor(255, 65, 65)
+                       : (d.tomorrowZtTriggers ? QColor(255, 155, 45)
+                       : (d.dev10 >= 70.0 ? QColor(235, 195, 60) : QColor(150, 165, 180)));
+    const QString r10 = QString("%1% %2%3")
+        .arg(d.dev10, 0, 'f', 0)
         .arg(d.price100, 0, 'f', 2)
-        .arg(d.triggered10 ? " 异!" : "");
-    drawBar(y0 + 5, "10日", d.dev10, 100.0, lv, r10);
+        .arg(d.triggered10 ? "!" : (d.tomorrowZtTriggers ? "*" : ""));
+    drawSlimBar(y0 + 3, "10日", d.dev10, 100.0, col10, r10);
 
-    const QColor col30 = d.triggered30 ? QColor(255, 45, 45)
-                        : (d.dev30 >= 140.0 ? QColor(255, 160, 0) : QColor(145, 145, 165));
-    const QString r30 = QString("%1%2% 价%3")
-        .arg(d.dev30 > 0 ? "+" : "").arg(d.dev30, 0, 'f', 1)
+    const QColor col30 = d.triggered30 ? QColor(255, 65, 65)
+                       : (d.dev30 >= 140.0 ? QColor(255, 155, 45) : QColor(125, 130, 145));
+    const QString r30 = QString("%1% %2")
+        .arg(d.dev30, 0, 'f', 0)
         .arg(d.price200, 0, 'f', 2);
-    drawBar(y0 + 23, "30日", d.dev30, 200.0, col30, r30);
-
-    // Ultra-compact 3-day rolling line
-    const QString forecast = QString("今%1 → 明%2%3 → 后%4")
-        .arg(d.price100, 0, 'f', 2)
-        .arg(d.tomorrow100, 0, 'f', 2)
-        .arg(d.tomorrowZtTriggers ? "(板触!)" : "")
-        .arg(d.day2_100, 0, 'f', 2);
-    QFont fCast("PingFang SC", 10, QFont::Bold);
-    p.setFont(fCast);
-    p.setPen(d.tomorrowZtTriggers ? QColor(255, 120, 60) : QColor(0, 225, 245));
-    p.drawText(QRectF(x0 + 7, y0 + 41, cardW - 14, 15), Qt::AlignLeft | Qt::AlignVCenter, forecast);
+    drawSlimBar(y0 + 18, "30日", d.dev30, 200.0, col30, r30);
+    Q_UNUSED(lv);
 }
 
 void HudOverlay::paintEvent(QPaintEvent *) {
