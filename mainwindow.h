@@ -7,7 +7,6 @@
 #include <QTimer>
 #include <QMap>
 #include <QPoint>
-#include <QNetworkAccessManager>
 #include "tdxbridge.h"
 #include "hudoverlay.h"
 #include "macwindowhelper.h"
@@ -32,9 +31,6 @@ private slots:
     void onQuotesBatchReady(int requestToken, const QMap<QString, PeerQuote> &quotes);
     void onLimitUpSnapshotReady(const LimitUpSnapshot &snap);
     void onToggleLimitUpMode(bool checked);
-    void onToggleStrongMode(bool checked);
-    void onCycleStrongBoard();
-    void onCycleStrongSort();
     void onRefreshPeers();
     void onForceSyncCache();
     void onToggleAlwaysOnTop(bool checked);
@@ -56,29 +52,7 @@ private:
     void applyLimitUpWidth(bool expand);
     void switchToPeer(const QString &peerKey);
 
-    struct StrongBoardInfo {
-        QString code;
-        QString name;
-        double pct = 0.0;
-    };
-    struct StrongPeerItem {
-        QString key;   // "1603324" / "0002579"
-        QString code;  // "603324"
-        QString name;
-        double price = 0.0;
-        double pct = 0.0;
-        double pct5d = 0.0;
-        double amtYi = 0.0;
-    };
-    void fetchStrongBoardsForStock(const QString &stockKey, bool forceRefresh = false);
-    void fetchStrongPeersForBoard(const StrongBoardInfo &board);
-    void rebuildStrongPeersTable();
-    static bool isNoiseBoard(const QString &name);
-    static QString toTdxKey(const QString &code);
-    static QString strongSortLabel(int mode);
-
     TdxBridge *m_bridge = nullptr;
-    QNetworkAccessManager *m_strongNam = nullptr;
     HudOverlay *m_hud = nullptr;
     MacForegroundWatcher *m_fgWatcher = nullptr;
     QTimer *m_autoTimer = nullptr;
@@ -95,15 +69,6 @@ private:
     QString m_limitUpPlateFilter;    // empty = all plates
     int m_savedNormalWidth = 220;
     LimitUpSnapshot m_limitUpSnap;
-
-    bool m_strongMode = false;
-    QString m_strongSourceKey;
-    QVector<StrongBoardInfo> m_strongBoards;
-    int m_strongBoardIdx = 0;
-    int m_strongSortMode = 0; // 0=今日涨幅(f3), 1=5日涨幅(f109), 2=成交额中军(f6)
-    QVector<StrongPeerItem> m_strongPeers;
-    int m_strongReqSeq = 0;
-    QMap<QString, QVector<StrongBoardInfo>> m_strongBoardsCache;
 
     bool m_followEnabled = true;
     bool m_lockCategory = false;
@@ -132,10 +97,6 @@ private:
     QPushButton *m_btnFrameless = nullptr;
     QPushButton *m_btnHud = nullptr;
     QPushButton *m_btnLimitUp = nullptr;
-    QPushButton *m_btnStrong = nullptr;
-    QWidget *m_strongBar = nullptr;
-    QPushButton *m_btnStrongBoard = nullptr;
-    QPushButton *m_btnStrongSort = nullptr;
     QWidget *m_limitUpBar = nullptr;
     QPushButton *m_btnLuPlate = nullptr;
     QPushButton *m_btnLuLbc = nullptr;

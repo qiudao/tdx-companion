@@ -10,17 +10,11 @@
 #include <QShortcut>
 #include <QScreen>
 #include <QGuiApplication>
-#include <QNetworkRequest>
-#include <QNetworkReply>
-#include <QUrl>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonArray>
 #include <algorithm>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_strongNam(new QNetworkAccessManager(this)),
-      m_autoTimer(new QTimer(this)), m_limitUpTimer(new QTimer(this)) {
+    : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_autoTimer(new QTimer(this)),
+      m_limitUpTimer(new QTimer(this)) {
     setWindowTitle("通达信同类自选");
     setupUi();
     applyTdxClassicTheme();
@@ -55,11 +49,6 @@ MainWindow::MainWindow(QWidget *parent)
     auto *scLimitUp = new QShortcut(QKeySequence("Ctrl+L"), this);
     connect(scLimitUp, &QShortcut::activated, this, [this]() {
         m_btnLimitUp->setChecked(!m_btnLimitUp->isChecked());
-    });
-
-    auto *scStrong = new QShortcut(QKeySequence("Ctrl+S"), this);
-    connect(scStrong, &QShortcut::activated, this, [this]() {
-        m_btnStrong->setChecked(!m_btnStrong->isChecked());
     });
 
     // Cmd+B shortcut toggles Frameless Embedded Mode (Scheme 1 <-> Scheme 2)
@@ -183,23 +172,12 @@ void MainWindow::setupUi() {
     m_btnLimitUp->setToolTip("切换实时涨停/炸板/跌停分析 (⌘L · 右键选池/题材)");
     connect(m_btnLimitUp, &QPushButton::toggled, this, &MainWindow::onToggleLimitUpMode);
 
-    m_btnStrong = new QPushButton("强");
-    m_btnStrong->setCheckable(true);
-    m_btnStrong->setToolTip("查看当前股同板块全市场强势股 Top20 (⌘S)");
-    connect(m_btnStrong, &QPushButton::toggled, this, &MainWindow::onToggleStrongMode);
-
     auto *btnSync = new QPushButton("刷");
-    btnSync->setToolTip("重新同步通达信自选股 / 刷新涨停 / 刷新同板块强股");
+    btnSync->setToolTip("重新同步通达信自选股 / 刷新涨停");
     connect(btnSync, &QPushButton::clicked, this, [this]() {
         if (m_limitUpMode) {
             m_statusLbl->setText("刷新实时涨停中...");
             m_bridge->fetchLimitUpSnapshot();
-        } else if (m_strongMode) {
-            if (!m_strongBoards.isEmpty() && m_strongBoardIdx >= 0 && m_strongBoardIdx < m_strongBoards.size()) {
-                fetchStrongPeersForBoard(m_strongBoards[m_strongBoardIdx]);
-            } else if (!m_activeStockKey.isEmpty()) {
-                fetchStrongBoardsForStock(m_activeStockKey, true);
-            }
         } else {
             onForceSyncCache();
         }
@@ -211,7 +189,6 @@ void MainWindow::setupUi() {
     ctrlRow->addWidget(m_btnFrameless);
     ctrlRow->addWidget(m_btnHud);
     ctrlRow->addWidget(m_btnLimitUp);
-    ctrlRow->addWidget(m_btnStrong);
     ctrlRow->addWidget(btnSync);
     root->addWidget(ctrlBar);
 
@@ -248,31 +225,6 @@ void MainWindow::setupUi() {
     luLay->addWidget(m_btnLuDt, 1);
     m_limitUpBar->hide();
     root->addWidget(m_limitUpBar);
-
-    // 3c. Strong Peers Sub-bar (hidden unless in Strong Peers mode)
-    m_strongBar = new QWidget();
-    m_strongBar->setObjectName("tdxLimitUpBar");
-    auto *stLay = new QHBoxLayout(m_strongBar);
-    stLay->setContentsMargins(3, 2, 3, 2);
-    stLay->setSpacing(2);
-
-    m_btnStrongBoard = new QPushButton("板块加载中...");
-    m_btnStrongBoard->setFixedHeight(19);
-    m_btnStrongBoard->setStyleSheet("QPushButton { color: #00FFFF; text-align: left; padding: 1px 5px; }");
-    m_btnStrongBoard->setToolTip("点击切换当前股的下一个关联真实题材板块");
-    connect(m_btnStrongBoard, &QPushButton::clicked, this, &MainWindow::onCycleStrongBoard);
-
-    m_btnStrongSort = new QPushButton("今日");
-    m_btnStrongSort->setFixedHeight(19);
-    m_btnStrongSort->setFixedWidth(40);
-    m_btnStrongSort->setStyleSheet("QPushButton { color: #FFD700; font-weight: bold; }");
-    m_btnStrongSort->setToolTip("点击切换排序：今日涨幅 / 近5日涨幅 / 成交额中军");
-    connect(m_btnStrongSort, &QPushButton::clicked, this, &MainWindow::onCycleStrongSort);
-
-    stLay->addWidget(m_btnStrongBoard, 1);
-    stLay->addWidget(m_btnStrongSort, 0);
-    m_strongBar->hide();
-    root->addWidget(m_strongBar);
 
     // 4. Classic TDX High-Density Peer Table (22px rows, pure black, yellow names, red/green pct, cyan amount)
     m_peerTable = new QTableWidget(0, 4);
@@ -586,28 +538,6 @@ void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &s
         return;
     }
 
-    if (m_strongMode) {
-        bool keepList = (m_lockCategory || !m_followEnabled || stockKey == m_selfSwitchedKey);
-        if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
-        if (m_hud) {
-            HudSnapshot snap;
-            snap.stockKey = stockKey;
-            snap.stockName = stockName;
-            snap.category = m_categoryLbl->text();
-            m_hud->setAgentVmIp(m_bridge->vmIp());
-            m_hud->updateSnapshot(snap);
-            m_hud->requestDeviations({stockKey});
-        }
-        m_quoteReqToken++;
-        m_bridge->fetchQuotes({stockKey}, m_quoteReqToken);
-        if (keepList && !m_strongPeers.isEmpty()) {
-            rebuildStrongPeersTable();
-        } else {
-            fetchStrongBoardsForStock(stockKey, false);
-        }
-        return;
-    }
-
     if (m_lockCategory || !m_followEnabled || stockKey == m_selfSwitchedKey) {
         if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
         rebuildPeerTable();
@@ -644,7 +574,7 @@ void MainWindow::displayCategory(const QString &category) {
 }
 
 void MainWindow::onRefreshPeers() {
-    if (m_limitUpMode || m_strongMode) {
+    if (m_limitUpMode) {
         if (!m_activeStockKey.isEmpty()) {
             m_quoteReqToken++;
             m_bridge->fetchQuotes({m_activeStockKey}, m_quoteReqToken);
@@ -663,7 +593,7 @@ void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQu
     if (m_hud) {
         m_hud->updateLiveQuotes(quotes);
     }
-    if (m_limitUpMode || m_strongMode) return;
+    if (m_limitUpMode) return;
     for (auto it = quotes.begin(); it != quotes.end(); ++it) {
         m_peerQuotes[it.key()] = it.value();
     }
@@ -671,7 +601,7 @@ void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQu
 }
 
 void MainWindow::rebuildPeerTable() {
-    if (m_limitUpMode || m_strongMode) return;
+    if (m_limitUpMode) return;
     QVector<PeerQuote> list;
     list.reserve(m_peerQuotes.size());
     double sumPct = 0.0;
@@ -834,13 +764,6 @@ void MainWindow::setLimitUpView(const QString &view) {
 }
 
 void MainWindow::onToggleLimitUpMode(bool checked) {
-    if (checked && m_strongMode && m_btnStrong) {
-        m_btnStrong->blockSignals(true);
-        m_btnStrong->setChecked(false);
-        m_btnStrong->blockSignals(false);
-        m_strongMode = false;
-        if (m_strongBar) m_strongBar->hide();
-    }
     m_limitUpMode = checked;
     m_limitUpBar->setVisible(checked);
     m_reasonBar->setVisible(checked);
@@ -1123,9 +1046,6 @@ void MainWindow::switchToPeer(const QString &peerKey) {
         if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.zbList) { if (it.key == peerKey) { nm = it.name; break; } }
         if (nm.isEmpty()) for (const auto &it : m_limitUpSnap.dtList) { if (it.key == peerKey) { nm = it.name; break; } }
     }
-    if (nm.isEmpty() && m_strongMode) {
-        for (const auto &it : m_strongPeers) { if (it.key == peerKey) { nm = it.name; break; } }
-    }
     m_stockTitleLbl->setText(QString("%1 %2").arg(nm, peerKey.mid(1)));
     m_bridge->switchTdxStock(peerKey);
     if (m_limitUpMode) {
@@ -1141,19 +1061,6 @@ void MainWindow::switchToPeer(const QString &peerKey) {
         m_quoteReqToken++;
         m_bridge->fetchQuotes({peerKey}, m_quoteReqToken);
         rebuildLimitUpTable();
-    } else if (m_strongMode) {
-        if (m_hud) {
-            HudSnapshot snap;
-            snap.stockKey = peerKey;
-            snap.stockName = nm;
-            snap.category = m_categoryLbl->text();
-            m_hud->setAgentVmIp(m_bridge->vmIp());
-            m_hud->updateSnapshot(snap);
-            m_hud->requestDeviations({peerKey});
-        }
-        m_quoteReqToken++;
-        m_bridge->fetchQuotes({peerKey}, m_quoteReqToken);
-        rebuildStrongPeersTable();
     } else {
         rebuildPeerTable();
     }
@@ -1260,306 +1167,4 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
         }
     }
     return QMainWindow::eventFilter(obj, event);
-}
-
-// ============================================================================
-// 同板块全市场强势股模式 (强按钮 / ⌘S)
-// ============================================================================
-
-bool MainWindow::isNoiseBoard(const QString &name) {
-    static const QStringList noise = {
-        "融资融券", "深股通", "沪股通", "转融券", "昨日涨停", "昨日连板",
-        "昨日触板", "百元股", "亏损股", "微盘股", "ST股", "破净股",
-        "高股息", "MSCI", "富时", "标普", "证金", "社保", "基金重仓",
-        "机构重仓", "QFII", "AH股", "板块", "低价股", "预盈预增",
-        "预亏预减", "送转", "次新", "含可转债", "深成", "中证",
-        "创业板综", "上证", "深证", "标准普尔", "注册制", "股权激励",
-        "参股", "回购", "增持", "举牌", "独角兽", "专精特新"
-    };
-    for (const QString &kw : noise) {
-        if (name.contains(kw, Qt::CaseInsensitive)) return true;
-    }
-    return false;
-}
-
-QString MainWindow::toTdxKey(const QString &code) {
-    if (code.startsWith('6')) return "1" + code;
-    if (code.startsWith('4') || code.startsWith('8') || code.startsWith('9')) return "2" + code;
-    return "0" + code;
-}
-
-QString MainWindow::strongSortLabel(int mode) {
-    if (mode == 1) return "5日";
-    if (mode == 2) return "中军";
-    return "今日";
-}
-
-void MainWindow::onToggleStrongMode(bool checked) {
-    if (checked && m_limitUpMode && m_btnLimitUp) {
-        m_btnLimitUp->blockSignals(true);
-        m_btnLimitUp->setChecked(false);
-        m_btnLimitUp->blockSignals(false);
-        m_limitUpMode = false;
-        m_limitUpTimer->stop();
-        if (m_limitUpBar) m_limitUpBar->hide();
-        if (m_reasonBar) m_reasonBar->hide();
-        applyLimitUpWidth(false);
-    }
-
-    m_strongMode = checked;
-    if (m_strongBar) m_strongBar->setVisible(checked);
-
-    if (checked) {
-        if (m_btnStrongSort) m_btnStrongSort->setText(strongSortLabel(m_strongSortMode));
-        if (!m_activeStockKey.isEmpty()) {
-            fetchStrongBoardsForStock(m_activeStockKey, false);
-        } else {
-            m_statusLbl->setText("等待通达信选中股票...");
-        }
-    } else {
-        m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
-        m_peerTable->setColumnWidth(1, 46);
-        m_peerTable->setColumnWidth(2, 52);
-        m_peerTable->setColumnWidth(3, 44);
-        if (!m_curCategory.isEmpty()) {
-            m_categoryLbl->setText(QString("[%1]").arg(m_curCategory));
-            rebuildPeerTable();
-        } else if (!m_activeStockKey.isEmpty()) {
-            displayCategory(m_bridge->categoryForStock(m_activeStockKey));
-        }
-    }
-}
-
-void MainWindow::onCycleStrongBoard() {
-    if (!m_strongMode || m_strongBoards.isEmpty()) return;
-    if (m_strongBoards.size() == 1) {
-        fetchStrongPeersForBoard(m_strongBoards[0]);
-        return;
-    }
-    m_strongBoardIdx = (m_strongBoardIdx + 1) % m_strongBoards.size();
-    fetchStrongPeersForBoard(m_strongBoards[m_strongBoardIdx]);
-}
-
-void MainWindow::onCycleStrongSort() {
-    if (!m_strongMode) return;
-    m_strongSortMode = (m_strongSortMode + 1) % 3;
-    if (m_btnStrongSort) m_btnStrongSort->setText(strongSortLabel(m_strongSortMode));
-    if (!m_strongBoards.isEmpty() && m_strongBoardIdx >= 0 && m_strongBoardIdx < m_strongBoards.size()) {
-        fetchStrongPeersForBoard(m_strongBoards[m_strongBoardIdx]);
-    }
-}
-
-void MainWindow::fetchStrongBoardsForStock(const QString &stockKey, bool forceRefresh) {
-    if (stockKey.size() != 7) return;
-    m_strongSourceKey = stockKey;
-    const QString code = stockKey.mid(1);
-    const QString secPrefix = (stockKey.startsWith('1') || code.startsWith('6')) ? "1" : "0";
-
-    if (!forceRefresh && m_strongBoardsCache.contains(stockKey) && !m_strongBoardsCache[stockKey].isEmpty()) {
-        m_strongBoards = m_strongBoardsCache[stockKey];
-        m_strongBoardIdx = 0;
-        fetchStrongPeersForBoard(m_strongBoards[0]);
-        return;
-    }
-
-    const int seq = ++m_strongReqSeq;
-    m_statusLbl->setText("查询同板块中...");
-    if (m_btnStrongBoard) m_btnStrongBoard->setText("加载板块...");
-
-    const QString urlStr = QString("https://push2.eastmoney.com/api/qt/slist/get"
-                                   "?fltt=2&invt=2&fields=f12,f14,f3&secid=%1.%2&spt=3&pi=0&po=1&np=1&pz=60")
-                               .arg(secPrefix, code);
-    QNetworkRequest req{QUrl(urlStr)};
-    req.setRawHeader("User-Agent", "Mozilla/5.0");
-    req.setTransferTimeout(8000);
-
-    QNetworkReply *reply = m_strongNam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, stockKey, seq]() {
-        reply->deleteLater();
-        if (seq != m_strongReqSeq || !m_strongMode) return;
-
-        if (reply->error() != QNetworkReply::NoError) {
-            m_statusLbl->setText("板块查询失败: " + reply->errorString());
-            return;
-        }
-
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        QJsonArray diff = doc.object().value("data").toObject().value("diff").toArray();
-
-        QVector<StrongBoardInfo> filtered, fallback;
-        for (const QJsonValue &v : diff) {
-            QJsonObject o = v.toObject();
-            QString bCode = o.value("f12").toString();
-            QString bName = o.value("f14").toString();
-            double bPct = o.value("f3").toDouble(0.0);
-            if (bCode.isEmpty() || bName.isEmpty()) continue;
-            StrongBoardInfo info{bCode, bName, bPct};
-            fallback.append(info);
-            if (!isNoiseBoard(bName)) filtered.append(info);
-        }
-        if (filtered.isEmpty()) filtered = fallback;
-        if (filtered.isEmpty()) {
-            m_statusLbl->setText("未找到关联板块");
-            return;
-        }
-
-        std::sort(filtered.begin(), filtered.end(), [](const StrongBoardInfo &a, const StrongBoardInfo &b) {
-            return a.pct > b.pct;
-        });
-        if (filtered.size() > 8) filtered.resize(8);
-
-        m_strongBoardsCache[stockKey] = filtered;
-        m_strongBoards = filtered;
-        m_strongBoardIdx = 0;
-        fetchStrongPeersForBoard(m_strongBoards[0]);
-    });
-}
-
-void MainWindow::fetchStrongPeersForBoard(const StrongBoardInfo &board) {
-    const int seq = ++m_strongReqSeq;
-    QString fid = "f3";
-    if (m_strongSortMode == 1) fid = "f109";
-    else if (m_strongSortMode == 2) fid = "f6";
-
-    if (m_btnStrongBoard) {
-        const QString sign = board.pct >= 0 ? "+" : "";
-        m_btnStrongBoard->setText(QString("%1 %2%3% (%4/%5) ▸")
-                                      .arg(board.name, sign)
-                                      .arg(board.pct, 0, 'f', 1)
-                                      .arg(m_strongBoardIdx + 1)
-                                      .arg(m_strongBoards.size()));
-    }
-    m_categoryLbl->setText(QString("[强·%1]").arg(board.name));
-    m_statusLbl->setText(QString("拉取 %1 %2 Top20...").arg(board.name, strongSortLabel(m_strongSortMode)));
-
-    const QString urlStr = QString("https://push2.eastmoney.com/api/qt/clist/get"
-                                   "?pn=1&pz=25&po=1&np=1&fltt=2&invt=2&fid=%1&fs=b:%2"
-                                   "&fields=f12,f14,f2,f3,f6,f109")
-                               .arg(fid, board.code);
-    QNetworkRequest req{QUrl(urlStr)};
-    req.setRawHeader("User-Agent", "Mozilla/5.0");
-    req.setTransferTimeout(8000);
-
-    QNetworkReply *reply = m_strongNam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, board, seq]() {
-        reply->deleteLater();
-        if (seq != m_strongReqSeq || !m_strongMode) return;
-
-        if (reply->error() != QNetworkReply::NoError) {
-            m_statusLbl->setText("拉取强股失败: " + reply->errorString());
-            return;
-        }
-
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        QJsonArray diff = doc.object().value("data").toObject().value("diff").toArray();
-
-        m_strongPeers.clear();
-        for (const QJsonValue &v : diff) {
-            QJsonObject o = v.toObject();
-            QString code = o.value("f12").toString();
-            QString name = o.value("f14").toString();
-            if (code.isEmpty() || !o.value("f2").isDouble()) continue;
-            double price = o.value("f2").toDouble(0.0);
-            double pct = o.value("f3").toDouble(0.0);
-            double pct5d = o.value("f109").toDouble(0.0);
-            double amt = o.value("f6").toDouble(0.0);
-            if (price <= 0.0 || amt <= 0.0) continue;
-
-            StrongPeerItem it;
-            it.code = code;
-            it.key = toTdxKey(code);
-            it.name = name;
-            it.price = price;
-            it.pct = pct;
-            it.pct5d = pct5d;
-            it.amtYi = amt / 1e8;
-            m_strongPeers.append(it);
-            if (m_strongPeers.size() >= 20) break;
-        }
-
-        rebuildStrongPeersTable();
-        m_statusLbl->setText(QString("%1 · %2 Top%3 · ↑↓切图")
-                                 .arg(board.name, strongSortLabel(m_strongSortMode))
-                                 .arg(m_strongPeers.size()));
-    });
-}
-
-void MainWindow::rebuildStrongPeersTable() {
-    if (!m_strongMode) return;
-
-    const QString col2Header = (m_strongSortMode == 1) ? "5日%" : "涨幅%";
-    m_peerTable->setHorizontalHeaderLabels({"名称", "现价", col2Header, "额(亿)"});
-    m_peerTable->setColumnWidth(1, 46);
-    m_peerTable->setColumnWidth(2, 52);
-    m_peerTable->setColumnWidth(3, 44);
-
-    int upCnt = 0, downCnt = 0, ztCnt = 0;
-    double sumPct = 0.0;
-    for (const auto &it : m_strongPeers) {
-        sumPct += it.pct;
-        if (it.pct > 0) upCnt++;
-        else if (it.pct < 0) downCnt++;
-        if (it.pct >= 9.8) ztCnt++;
-    }
-    const double avg = m_strongPeers.isEmpty() ? 0.0 : (sumPct / m_strongPeers.size());
-    m_statLbl->setText(QString("强股均%1%2%  涨%3/跌%4%5")
-                           .arg(avg >= 0 ? "+" : "")
-                           .arg(avg, 0, 'f', 2)
-                           .arg(upCnt)
-                           .arg(downCnt)
-                           .arg(ztCnt > 0 ? QString("  板%1").arg(ztCnt) : ""));
-
-    m_peerTable->setRowCount(m_strongPeers.size());
-    int activeRow = -1;
-    for (int i = 0; i < m_strongPeers.size(); ++i) {
-        const auto &it = m_strongPeers[i];
-        const bool isActive = (it.key == m_activeStockKey);
-        if (isActive) activeRow = i;
-
-        const double dispPct = (m_strongSortMode == 1) ? it.pct5d : it.pct;
-        QColor pctColor(200, 200, 200);
-        if (dispPct > 0.001) pctColor = QColor(255, 68, 68);
-        else if (dispPct < -0.001) pctColor = QColor(0, 230, 118);
-
-        auto *c0 = new QTableWidgetItem(it.name);
-        c0->setData(Qt::UserRole, it.key);
-        c0->setForeground(isActive ? QColor(0, 255, 255) : QColor(255, 255, 0));
-        c0->setToolTip(QString("%1 (%2)\n现价:%3 今日:%4% 5日:%5% 额:%6亿")
-                           .arg(it.name, it.code)
-                           .arg(it.price, 0, 'f', 2)
-                           .arg(it.pct, 0, 'f', 2)
-                           .arg(it.pct5d, 0, 'f', 2)
-                           .arg(it.amtYi, 0, 'f', 2));
-
-        auto *c1 = new QTableWidgetItem(QString::number(it.price, 'f', 2));
-        c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c1->setForeground(pctColor);
-
-        auto *c2 = new QTableWidgetItem(QString("%1%2%").arg(dispPct >= 0 ? "+" : "").arg(dispPct, 0, 'f', 1));
-        c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c2->setForeground(pctColor);
-
-        auto *c3 = new QTableWidgetItem(QString::number(it.amtYi, 'f', 1));
-        c3->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c3->setForeground(QColor(0, 220, 220));
-
-        if (isActive) {
-            const QBrush bg(QColor(26, 53, 85));
-            c0->setBackground(bg);
-            c1->setBackground(bg);
-            c2->setBackground(bg);
-            c3->setBackground(bg);
-        }
-
-        m_peerTable->setItem(i, 0, c0);
-        m_peerTable->setItem(i, 1, c1);
-        m_peerTable->setItem(i, 2, c2);
-        m_peerTable->setItem(i, 3, c3);
-    }
-
-    if (activeRow >= 0) {
-        m_peerTable->blockSignals(true);
-        m_peerTable->selectRow(activeRow);
-        m_peerTable->blockSignals(false);
-    }
 }

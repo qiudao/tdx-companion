@@ -119,6 +119,7 @@ void HudOverlay::updateSnapshot(const HudSnapshot &snap) {
         } else {
             fetchStockBarsForDeviation(m_snap.stockKey);
         }
+        fetchSectorLeadersIfNeeded(m_snap.stockKey);
     }
     update();
 }
@@ -913,51 +914,102 @@ void HudOverlay::paintEvent(QPaintEvent *) {
         }
     }
 
-    // ================= PANEL 3 (RIGHT): Category Dispersion (Top 3 Leaders + Bottom 2 Laggards) =================
+    // ================= PANEL 3 (RIGHT): Full-Market Sector Leaders Top 5 (fallback: Watchlist Dispersion) =================
     {
         const int x0 = div2 + 12;
         const int cw = W - div2 - 22;
 
-        p.setFont(fHdr);
-        p.setPen(m_snap.avgPct >= 0 ? QColor(255, 50, 50) : QColor(0, 230, 0));
-        p.drawText(QRectF(x0, topY + 2, cw, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                   QString("同类强弱  均%1%2%  涨%3/跌%4  板%5")
-                       .arg(m_snap.avgPct > 0 ? "+" : "").arg(m_snap.avgPct, 0, 'f', 2)
-                       .arg(m_snap.upCnt).arg(m_snap.downCnt).arg(m_snap.limitUpCnt));
+        const SectorLeadersInfo secInfo = m_sectorLeadersCache.value(m_snap.stockKey);
+        if (secInfo.valid && !secInfo.leaders.isEmpty()) {
+            const QColor bCol = secInfo.boardPct >= 0 ? QColor(255, 70, 70) : QColor(0, 230, 0);
+            p.setFont(fHdr);
+            p.setPen(QColor(0, 255, 255));
+            const QString leftTitle = QString("板块最强·%1").arg(secInfo.boardName);
+            p.drawText(QRectF(x0, topY + 2, cw * 0.68, 20), Qt::AlignLeft | Qt::AlignVCenter, leftTitle);
 
-        struct RowItem { QString tag; PeerQuote q; bool isLeader; };
-        QVector<RowItem> rows;
-        for (int i = 0; i < qMin(3, m_snap.topLeaders.size()); ++i) {
-            rows.append({QString("领%1").arg(i + 1), m_snap.topLeaders[i], true});
-        }
-        for (int i = 0; i < qMin(2, m_snap.bottomLaggards.size()); ++i) {
-            rows.append({QString("弱%1").arg(i + 1), m_snap.bottomLaggards[i], false});
-        }
+            p.setPen(bCol);
+            p.drawText(QRectF(x0 + cw * 0.65, topY + 2, cw * 0.35, 20), Qt::AlignRight | Qt::AlignVCenter,
+                       QString("%1%2%").arg(secInfo.boardPct >= 0 ? "+" : "").arg(secInfo.boardPct, 0, 'f', 2));
 
-        const double startY = topY + 32.0;
-        const double rowH = qMin(28.0, (H - startY - 8.0) / qMax(1, rows.size()));
-        for (int i = 0; i < rows.size(); ++i) {
-            const double ry = startY + i * rowH;
-            const auto &it = rows[i];
-            const QColor pCol = it.q.pct > 0 ? QColor(255, 50, 50) : (it.q.pct < 0 ? QColor(0, 230, 0) : QColor(220, 220, 220));
+            const int n = qMin(5, secInfo.leaders.size());
+            const double startY = topY + 28.0;
+            const double rowH = qMin(22.0, (H - startY - 6.0) / qMax(1, n));
+            const QString curCode = m_snap.stockKey.size() == 7 ? m_snap.stockKey.mid(1) : QString();
 
-            p.setFont(fTiny);
-            p.setPen(it.isLeader ? QColor(255, 80, 80) : QColor(0, 200, 0));
-            p.drawText(QRectF(x0, ry, 28, rowH), Qt::AlignLeft | Qt::AlignVCenter, it.tag);
+            for (int i = 0; i < n; ++i) {
+                const double ry = startY + i * rowH;
+                const auto &it = secInfo.leaders[i];
+                const bool isSelf = (!curCode.isEmpty() && it.code == curCode);
+                const QColor pCol = it.pct > 0 ? QColor(255, 60, 60) : (it.pct < 0 ? QColor(0, 230, 0) : QColor(220, 220, 220));
 
-            p.setFont(fBody);
-            p.setPen(QColor(255, 255, 0));
-            p.drawText(QRectF(x0 + 30, ry, 86, rowH), Qt::AlignLeft | Qt::AlignVCenter, it.q.name);
+                p.setFont(fTiny);
+                p.setPen(i < 2 ? QColor(255, 165, 0) : QColor(160, 160, 165));
+                p.drawText(QRectF(x0, ry, 18, rowH), Qt::AlignLeft | Qt::AlignVCenter, QString::number(i + 1));
 
-            const double barX = x0 + 118;
-            const double barMaxW = qMax(20.0, cw - 190.0);
-            const double barW = qBound(2.0, (qAbs(it.q.pct) / 10.0) * barMaxW, barMaxW);
-            p.fillRect(QRectF(barX, ry + rowH * 0.30, barW, rowH * 0.40),
-                       QColor(pCol.red(), pCol.green(), pCol.blue(), 170));
+                p.setFont(fBody);
+                p.setPen(isSelf ? QColor(0, 255, 255) : QColor(255, 255, 0));
+                p.drawText(QRectF(x0 + 18, ry, 74, rowH), Qt::AlignLeft | Qt::AlignVCenter, it.name);
 
-            p.setPen(pCol);
-            p.drawText(QRectF(x0 + cw - 68, ry, 68, rowH), Qt::AlignRight | Qt::AlignVCenter,
-                       QString("%1%2%").arg(it.q.pct > 0 ? "+" : "").arg(it.q.pct, 0, 'f', 2));
+                // Right-aligned metrics: today% + 5d% / amt
+                const double rightW = 114.0;
+                const double barX = x0 + 94.0;
+                const double barMaxW = qMax(18.0, cw - 94.0 - rightW - 6.0);
+                const double barW = qBound(2.0, (qAbs(it.pct) / 20.0) * barMaxW, barMaxW);
+                p.fillRect(QRectF(barX, ry + rowH * 0.30, barW, rowH * 0.40),
+                           QColor(pCol.red(), pCol.green(), pCol.blue(), 175));
+
+                p.setFont(fBody);
+                p.setPen(pCol);
+                p.drawText(QRectF(x0 + cw - rightW, ry, 58, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                           QString("%1%2%").arg(it.pct > 0 ? "+" : "").arg(it.pct, 0, 'f', 1));
+
+                p.setFont(fTiny);
+                p.setPen(QColor(0, 210, 210));
+                p.drawText(QRectF(x0 + cw - 54, ry, 54, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                           QString("5日%1%2").arg(it.pct5d >= 0 ? "+" : "").arg(it.pct5d, 0, 'f', 0));
+            }
+        } else {
+            p.setFont(fHdr);
+            p.setPen(m_snap.avgPct >= 0 ? QColor(255, 50, 50) : QColor(0, 230, 0));
+            p.drawText(QRectF(x0, topY + 2, cw, 20), Qt::AlignLeft | Qt::AlignVCenter,
+                       QString("同类强弱  均%1%2%  涨%3/跌%4  板%5")
+                           .arg(m_snap.avgPct > 0 ? "+" : "").arg(m_snap.avgPct, 0, 'f', 2)
+                           .arg(m_snap.upCnt).arg(m_snap.downCnt).arg(m_snap.limitUpCnt));
+
+            struct RowItem { QString tag; PeerQuote q; bool isLeader; };
+            QVector<RowItem> rows;
+            for (int i = 0; i < qMin(3, m_snap.topLeaders.size()); ++i) {
+                rows.append({QString("领%1").arg(i + 1), m_snap.topLeaders[i], true});
+            }
+            for (int i = 0; i < qMin(2, m_snap.bottomLaggards.size()); ++i) {
+                rows.append({QString("弱%1").arg(i + 1), m_snap.bottomLaggards[i], false});
+            }
+
+            const double startY = topY + 32.0;
+            const double rowH = qMin(28.0, (H - startY - 8.0) / qMax(1, rows.size()));
+            for (int i = 0; i < rows.size(); ++i) {
+                const double ry = startY + i * rowH;
+                const auto &it = rows[i];
+                const QColor pCol = it.q.pct > 0 ? QColor(255, 50, 50) : (it.q.pct < 0 ? QColor(0, 230, 0) : QColor(220, 220, 220));
+
+                p.setFont(fTiny);
+                p.setPen(it.isLeader ? QColor(255, 80, 80) : QColor(0, 200, 0));
+                p.drawText(QRectF(x0, ry, 28, rowH), Qt::AlignLeft | Qt::AlignVCenter, it.tag);
+
+                p.setFont(fBody);
+                p.setPen(QColor(255, 255, 0));
+                p.drawText(QRectF(x0 + 30, ry, 86, rowH), Qt::AlignLeft | Qt::AlignVCenter, it.q.name);
+
+                const double barX = x0 + 118;
+                const double barMaxW = qMax(20.0, cw - 190.0);
+                const double barW = qBound(2.0, (qAbs(it.q.pct) / 10.0) * barMaxW, barMaxW);
+                p.fillRect(QRectF(barX, ry + rowH * 0.30, barW, rowH * 0.40),
+                           QColor(pCol.red(), pCol.green(), pCol.blue(), 170));
+
+                p.setPen(pCol);
+                p.drawText(QRectF(x0 + cw - 68, ry, 68, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                           QString("%1%2%").arg(it.q.pct > 0 ? "+" : "").arg(it.q.pct, 0, 'f', 2));
+            }
         }
     }
 
@@ -965,4 +1017,123 @@ void HudOverlay::paintEvent(QPaintEvent *) {
     if (m_snap.deviation.valid) {
         paintDevCard(p, bgAlpha, m_snap.deviation);
     }
+}
+
+bool HudOverlay::isNoiseBoardName(const QString &name) {
+    static const QStringList noise = {
+        "融资融券", "深股通", "沪股通", "转融券", "昨日涨停", "昨日连板",
+        "昨日触板", "百元股", "亏损股", "微盘股", "ST股", "破净股",
+        "高股息", "MSCI", "富时", "标普", "证金", "社保", "基金重仓",
+        "机构重仓", "QFII", "AH股", "板块", "低价股", "预盈预增",
+        "预亏预减", "送转", "次新", "含可转债", "深成", "中证",
+        "创业板综", "上证", "深证", "标准普尔", "注册制", "股权激励",
+        "参股", "回购", "增持", "举牌", "独角兽", "专精特新"
+    };
+    for (const QString &kw : noise) {
+        if (name.contains(kw, Qt::CaseInsensitive)) return true;
+    }
+    return false;
+}
+
+void HudOverlay::fetchSectorLeadersIfNeeded(const QString &stockKey) {
+    if (stockKey.size() != 7 || !m_nam) return;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_sectorLeadersCache.contains(stockKey)) {
+        const auto &cached = m_sectorLeadersCache[stockKey];
+        if (cached.valid && (nowMs - cached.fetchedMs) < 60000) {
+            return;
+        }
+    }
+    if (m_sectorLeadersInFlight.contains(stockKey)) return;
+    m_sectorLeadersInFlight.insert(stockKey);
+
+    const QString secid = toEastmoneySecid(stockKey);
+    const QString url1 = QString("https://push2.eastmoney.com/api/qt/slist/get"
+                                 "?fltt=2&invt=2&fields=f12,f14,f3&secid=%1&spt=3&pi=0&po=1&np=1&pz=60")
+                             .arg(secid);
+    QNetworkRequest req1{QUrl(url1)};
+    req1.setRawHeader("User-Agent", "Mozilla/5.0");
+    req1.setTransferTimeout(6000);
+
+    QNetworkReply *r1 = m_nam->get(req1);
+    connect(r1, &QNetworkReply::finished, this, [this, r1, stockKey]() {
+        r1->deleteLater();
+        if (r1->error() != QNetworkReply::NoError) {
+            m_sectorLeadersInFlight.remove(stockKey);
+            return;
+        }
+        QJsonDocument doc = QJsonDocument::fromJson(r1->readAll());
+        QJsonArray diff = doc.object().value("data").toObject().value("diff").toArray();
+
+        QString bestCode, bestName;
+        double bestPct = -999.0;
+        QString fbCode, fbName;
+        double fbPct = -999.0;
+        for (const QJsonValue &v : diff) {
+            QJsonObject o = v.toObject();
+            QString bc = o.value("f12").toString();
+            QString bn = o.value("f14").toString();
+            double bp = o.value("f3").toDouble(-999.0);
+            if (bc.isEmpty() || bn.isEmpty()) continue;
+            if (bp > fbPct) { fbPct = bp; fbCode = bc; fbName = bn; }
+            if (!isNoiseBoardName(bn) && bp > bestPct) {
+                bestPct = bp; bestCode = bc; bestName = bn;
+            }
+        }
+        if (bestCode.isEmpty()) { bestCode = fbCode; bestName = fbName; bestPct = fbPct; }
+        if (bestCode.isEmpty()) {
+            m_sectorLeadersInFlight.remove(stockKey);
+            return;
+        }
+
+        const QString url2 = QString("https://push2.eastmoney.com/api/qt/clist/get"
+                                     "?pn=1&pz=12&po=1&np=1&fltt=2&invt=2&fid=f3&fs=b:%1"
+                                     "&fields=f12,f14,f2,f3,f6,f109")
+                                 .arg(bestCode);
+        QNetworkRequest req2{QUrl(url2)};
+        req2.setRawHeader("User-Agent", "Mozilla/5.0");
+        req2.setTransferTimeout(6000);
+
+        QNetworkReply *r2 = m_nam->get(req2);
+        connect(r2, &QNetworkReply::finished, this, [this, r2, stockKey, bestCode, bestName, bestPct]() {
+            r2->deleteLater();
+            m_sectorLeadersInFlight.remove(stockKey);
+            if (r2->error() != QNetworkReply::NoError) return;
+
+            QJsonDocument doc2 = QJsonDocument::fromJson(r2->readAll());
+            QJsonArray diff2 = doc2.object().value("data").toObject().value("diff").toArray();
+
+            SectorLeadersInfo info;
+            info.valid = true;
+            info.boardCode = bestCode;
+            info.boardName = bestName;
+            info.boardPct = bestPct;
+            info.fetchedMs = QDateTime::currentMSecsSinceEpoch();
+
+            for (const QJsonValue &v : diff2) {
+                QJsonObject o = v.toObject();
+                QString code = o.value("f12").toString();
+                QString name = o.value("f14").toString();
+                if (code.isEmpty() || !o.value("f2").isDouble()) continue;
+                double amt = o.value("f6").toDouble(0.0);
+                if (amt <= 0.0) continue;
+
+                SectorLeaderItem item;
+                item.code = code;
+                item.name = name;
+                item.pct = o.value("f3").toDouble(0.0);
+                item.pct5d = o.value("f109").toDouble(0.0);
+                item.amtYi = amt / 1e8;
+                info.leaders.append(item);
+                if (info.leaders.size() >= 5) break;
+            }
+
+            if (!info.leaders.isEmpty()) {
+                m_sectorLeadersCache[stockKey] = info;
+                if (m_snap.stockKey == stockKey) {
+                    update();
+                }
+            }
+        });
+    });
 }

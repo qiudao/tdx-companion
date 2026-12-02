@@ -79,6 +79,23 @@ struct DailyBarLite {
     double close = 0.0;
 };
 
+struct SectorLeaderItem {
+    QString code;
+    QString name;
+    double pct = 0.0;
+    double pct5d = 0.0;
+    double amtYi = 0.0;
+};
+
+struct SectorLeadersInfo {
+    bool valid = false;
+    QString boardCode;
+    QString boardName;
+    double boardPct = 0.0;
+    qint64 fetchedMs = 0;
+    QVector<SectorLeaderItem> leaders;
+};
+
 class HudOverlay : public QWidget {
     Q_OBJECT
 public:
@@ -119,6 +136,8 @@ private:
     DeviationInfo computeDeviation(const QString &stockKey, const QVector<DailyBarLite> &stkBars) const;
 
     void paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) const;
+    void fetchSectorLeadersIfNeeded(const QString &stockKey);
+    static bool isNoiseBoardName(const QString &name);
 
     QNetworkAccessManager *m_nam = nullptr;
     QString m_agentBaseUrl;
@@ -139,4 +158,7 @@ private:
     int m_prevTradeDate = 0; // latest completed trading date from Eastmoney index bars
     bool m_liveIndexInFlight = false;
     qint64 m_lastLiveIndexMs = 0;
+
+    QMap<QString, SectorLeadersInfo> m_sectorLeadersCache;
+    QSet<QString> m_sectorLeadersInFlight;
 };
