@@ -79,6 +79,7 @@ private:
     TdxBridge *m_bridge = nullptr;
     QNetworkAccessManager *m_hotNam = nullptr;
     HudOverlay *m_hud = nullptr;
+    FloatingMenuButton *m_floatBtn = nullptr;
     MacForegroundWatcher *m_fgWatcher = nullptr;
     QTimer *m_autoTimer = nullptr;
     QTimer *m_limitUpTimer = nullptr;

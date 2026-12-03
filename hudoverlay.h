@@ -118,14 +118,9 @@ public:
 
 signals:
     void deviationUpdated(const QString &stockKey);
-    void menuRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void leaveEvent(QEvent *event) override;
 
 private:
     QString dbPath() const;
@@ -166,10 +161,30 @@ private:
 
     QMap<QString, SectorLeadersInfo> m_sectorLeadersCache;
     QSet<QString> m_sectorLeadersInFlight;
+};
 
-    // Compact draggable capsule + menu button state
-    QRect menuButtonRect() const { return QRect(width() - 28, 0, 28, height()); }
-    bool m_menuHovered = false;
-    bool m_dragging = false;
+// Independent bottom-right floating extensible menu button (≡, 32x32, draggable)
+class FloatingMenuButton : public QWidget {
+    Q_OBJECT
+public:
+    explicit FloatingMenuButton(QWidget *parent = nullptr);
+    void setAlwaysOnTop(bool onTop);
+
+signals:
+    void menuRequested(const QPoint &anchorTopLeft);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+
+private:
+    bool m_hovered = false;
+    bool m_pressing = false;
+    bool m_dragged = false;
+    QPoint m_pressGlobalPos;
     QPoint m_dragOffset;
 };

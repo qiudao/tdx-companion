@@ -79,14 +79,16 @@ MainWindow::MainWindow(QWidget *parent)
         m_btnFrameless->setChecked(!m_btnFrameless->isChecked());
     });
 
-    // Compact floating deviation capsule + extensible menu button
+    // Pure click-through top-left deviation HUD + independent bottom-right floating menu button
     m_hud = new HudOverlay(nullptr);
     connect(m_hud, &HudOverlay::deviationUpdated, this, [this](const QString &key) {
         if (!m_limitUpMode && m_peerQuotes.contains(key)) {
             rebuildPeerTable();
         }
     });
-    connect(m_hud, &HudOverlay::menuRequested, this, &MainWindow::showCapsuleMenu);
+
+    m_floatBtn = new FloatingMenuButton(nullptr);
+    connect(m_floatBtn, &FloatingMenuButton::menuRequested, this, &MainWindow::showCapsuleMenu);
 
     // Follow Tongdaxin / Parallels foreground & background state on macOS
     m_fgWatcher = new MacForegroundWatcher(this);
@@ -99,9 +101,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_fgWatcher, &MacForegroundWatcher::selfActivatedFromExternal, this, [this]() {
         MacForegroundWatcher::bringTdxWithSelfToFront(this);
     });
-    if (m_hudEnabled && m_tdxFrontmost) {
-        m_hud->show();
-        MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
+    if (m_tdxFrontmost) {
+        m_floatBtn->show();
+        MacForegroundWatcher::setWindowFloating(m_floatBtn, m_alwaysOnTop, true);
+        if (m_hudEnabled && m_tdxInKlineView) {
+            m_hud->show();
+            MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
+        }
     }
 
     auto *scHud = new QShortcut(QKeySequence("Ctrl+U"), this);
@@ -441,12 +447,20 @@ void MainWindow::updateViewStateLabel() {
 
 void MainWindow::syncVisibilityWithTdxForeground() {
     if (m_hud) {
-        const bool shouldShowHud = m_hudEnabled && m_tdxFrontmost;
+        const bool shouldShowHud = m_hudEnabled && m_tdxFrontmost && m_tdxInKlineView;
         if (shouldShowHud) {
             if (!m_hud->isVisible()) m_hud->show();
             MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
         } else {
             if (m_hud->isVisible()) m_hud->hide();
+        }
+    }
+    if (m_floatBtn) {
+        if (m_tdxFrontmost) {
+            if (!m_floatBtn->isVisible()) m_floatBtn->show();
+            MacForegroundWatcher::setWindowFloating(m_floatBtn, m_alwaysOnTop, true);
+        } else {
+            if (m_floatBtn->isVisible()) m_floatBtn->hide();
         }
     }
 
@@ -515,6 +529,11 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         m_hud->close();
         m_hud->deleteLater();
         m_hud = nullptr;
+    }
+    if (m_floatBtn) {
+        m_floatBtn->close();
+        m_floatBtn->deleteLater();
+        m_floatBtn = nullptr;
     }
     QMainWindow::closeEvent(event);
 }
@@ -1626,8 +1645,21 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
             m_hud->deleteLater();
             m_hud = nullptr;
         }
+        if (m_floatBtn) {
+            m_floatBtn->close();
+            m_floatBtn->deleteLater();
+            m_floatBtn = nullptr;
+        }
         QApplication::quit();
     });
 
-    menu.exec(globalPos);
+    // Pop menu upward above the bottom-right button (clamped to screen)
+    const QSize sz = menu.sizeHint();
+    const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
+    int px = globalPos.x() + 32 - sz.width();
+    int py = globalPos.y() - sz.height() - 4;
+    if (px < avail.left() + 4) px = avail.left() + 4;
+    if (px + sz.width() > avail.right() - 4) px = avail.right() - sz.width() - 4;
+    if (py < avail.top() + 4) py = globalPos.y() + 36;
+    menu.exec(QPoint(px, py));
 }

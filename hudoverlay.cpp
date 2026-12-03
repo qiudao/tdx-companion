@@ -39,15 +39,16 @@ HudOverlay::HudOverlay(QWidget *parent)
     setWindowFlags(Qt::Window
                    | Qt::FramelessWindowHint
                    | Qt::WindowStaysOnTopHint
+                   | Qt::WindowTransparentForInput
                    | Qt::WindowDoesNotAcceptFocus);
     setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     setFocusPolicy(Qt::NoFocus);
-    setMouseTracking(true);
 
     const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
-    // Compact floating capsule: 228px deviation bars + 28px menu button
-    setFixedSize(256, 34);
+    // Pure minimalist top-left click-through deviation bar (228x34)
+    setFixedSize(228, 34);
     move(avail.left() + 12, avail.top() + 68);
 
     fetchIndexBarsIfNeeded();
@@ -98,10 +99,12 @@ void HudOverlay::setAlwaysOnTop(bool onTop) {
     const bool wasVisible = isVisible();
     Qt::WindowFlags f = Qt::Window
                         | Qt::FramelessWindowHint
+                        | Qt::WindowTransparentForInput
                         | Qt::WindowDoesNotAcceptFocus;
     if (onTop) f |= Qt::WindowStaysOnTopHint;
     setWindowFlags(f);
     setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     if (wasVisible) show();
 }
@@ -740,73 +743,116 @@ void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) 
 }
 
 void HudOverlay::paintEvent(QPaintEvent *) {
+    if (!m_snap.deviation.valid) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
     const int bgAlpha = static_cast<int>(255 * m_opacity);
-
-    // Left 228px: minimalist deviation bars
     paintDevCard(p, bgAlpha, m_snap.deviation);
-
-    // Right 28px: compact extensible feature menu button (≡)
-    const QRect btnR = menuButtonRect();
-    p.fillRect(btnR, m_menuHovered ? QColor(110, 10, 10, qMin(220, bgAlpha))
-                                   : QColor(18, 18, 22, qMin(185, bgAlpha)));
-    p.setPen(QPen(QColor(80, 20, 20, 180), 1.0));
-    p.drawLine(btnR.left(), 3, btnR.left(), height() - 4);
-
-    p.setPen(m_menuHovered ? QColor(255, 255, 0) : QColor(200, 205, 215));
-    QFont fBtn("PingFang SC", 13, QFont::Bold);
-    p.setFont(fBtn);
-    p.drawText(btnR, Qt::AlignCenter, "≡");
 }
 
-void HudOverlay::mousePressEvent(QMouseEvent *event) {
+// ============================================================================
+// FloatingMenuButton: independent bottom-right 32x32 menu launcher (≡)
+// ============================================================================
+
+FloatingMenuButton::FloatingMenuButton(QWidget *parent) : QWidget(parent) {
+    setWindowFlags(Qt::Window
+                   | Qt::FramelessWindowHint
+                   | Qt::WindowStaysOnTopHint
+                   | Qt::WindowDoesNotAcceptFocus);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setFocusPolicy(Qt::NoFocus);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip("通达信伴侣功能菜单 (拖动可调整位置)");
+
+    setFixedSize(32, 32);
+    const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
+    move(avail.right() - 40, avail.bottom() - 44);
+}
+
+void FloatingMenuButton::setAlwaysOnTop(bool onTop) {
+    const bool wasVisible = isVisible();
+    Qt::WindowFlags f = Qt::Window
+                        | Qt::FramelessWindowHint
+                        | Qt::WindowDoesNotAcceptFocus;
+    if (onTop) f |= Qt::WindowStaysOnTopHint;
+    setWindowFlags(f);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    if (wasVisible) show();
+}
+
+void FloatingMenuButton::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+
+    const QRectF r(1.0, 1.0, width() - 2.0, height() - 2.0);
+    p.setBrush(m_hovered ? QColor(110, 10, 10, 230) : QColor(14, 14, 18, 210));
+    p.setPen(QPen(m_hovered ? QColor(200, 40, 40, 230) : QColor(120, 20, 20, 200), 1.0));
+    p.drawRoundedRect(r, 6.0, 6.0);
+
+    p.setPen(m_hovered ? QColor(255, 255, 0) : QColor(220, 224, 232));
+    QFont f("PingFang SC", 14, QFont::Bold);
+    p.setFont(f);
+    p.drawText(rect(), Qt::AlignCenter, "≡");
+}
+
+void FloatingMenuButton::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::RightButton) {
-        emit menuRequested(event->globalPosition().toPoint());
+        emit menuRequested(mapToGlobal(QPoint(0, 0)));
         event->accept();
         return;
     }
     if (event->button() == Qt::LeftButton) {
-        if (menuButtonRect().contains(event->position().toPoint())) {
-            emit menuRequested(mapToGlobal(QPoint(menuButtonRect().left(), height() + 2)));
-            event->accept();
-            return;
-        }
-        m_dragging = true;
-        m_dragOffset = event->globalPosition().toPoint() - frameGeometry().topLeft();
+        m_pressing = true;
+        m_dragged = false;
+        m_pressGlobalPos = event->globalPosition().toPoint();
+        m_dragOffset = m_pressGlobalPos - frameGeometry().topLeft();
         event->accept();
         return;
     }
     QWidget::mousePressEvent(event);
 }
 
-void HudOverlay::mouseMoveEvent(QMouseEvent *event) {
-    const bool hov = menuButtonRect().contains(event->position().toPoint());
-    if (hov != m_menuHovered) {
-        m_menuHovered = hov;
-        setCursor(hov ? Qt::PointingHandCursor : Qt::OpenHandCursor);
-        update();
-    }
-    if (m_dragging && (event->buttons() & Qt::LeftButton)) {
-        move(event->globalPosition().toPoint() - m_dragOffset);
+void FloatingMenuButton::mouseMoveEvent(QMouseEvent *event) {
+    if (m_pressing && (event->buttons() & Qt::LeftButton)) {
+        const QPoint gp = event->globalPosition().toPoint();
+        if (!m_dragged && (gp - m_pressGlobalPos).manhattanLength() > 4) {
+            m_dragged = true;
+        }
+        if (m_dragged) {
+            move(gp - m_dragOffset);
+        }
         event->accept();
         return;
     }
     QWidget::mouseMoveEvent(event);
 }
 
-void HudOverlay::mouseReleaseEvent(QMouseEvent *event) {
-    m_dragging = false;
+void FloatingMenuButton::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && m_pressing) {
+        m_pressing = false;
+        if (!m_dragged) {
+            emit menuRequested(mapToGlobal(QPoint(0, 0)));
+        }
+        m_dragged = false;
+        event->accept();
+        return;
+    }
     QWidget::mouseReleaseEvent(event);
 }
 
-void HudOverlay::leaveEvent(QEvent *event) {
-    if (m_menuHovered) {
-        m_menuHovered = false;
-        unsetCursor();
-        update();
-    }
+void FloatingMenuButton::enterEvent(QEnterEvent *event) {
+    m_hovered = true;
+    update();
+    QWidget::enterEvent(event);
+}
+
+void FloatingMenuButton::leaveEvent(QEvent *event) {
+    m_hovered = false;
+    update();
     QWidget::leaveEvent(event);
 }
 
