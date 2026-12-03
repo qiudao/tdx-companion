@@ -38,6 +38,7 @@ private slots:
     void onToggleFrameless(bool checked);
     void onToggleHud(bool checked);
     void onTableContextMenu(const QPoint &pos);
+    void showCapsuleMenu(const QPoint &globalPos);
 
 private:
     void setupUi();
@@ -108,6 +109,8 @@ private:
     bool m_alwaysOnTop = true;
     bool m_frameless = false;
     bool m_hudEnabled = true;
+    bool m_drawerOpen = false;
+    bool m_quitting = false;
     bool m_tdxFrontmost = true;
     bool m_tdxInKlineView = false;
     QString m_tdxViewLabel = "检测中";

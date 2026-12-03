@@ -10,6 +10,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QMouseEvent>
 #include <QScreen>
 #include <QUrl>
 #include <algorithm>
@@ -38,18 +39,17 @@ HudOverlay::HudOverlay(QWidget *parent)
     setWindowFlags(Qt::Window
                    | Qt::FramelessWindowHint
                    | Qt::WindowStaysOnTopHint
-                   | Qt::WindowTransparentForInput
                    | Qt::WindowDoesNotAcceptFocus);
     setAttribute(Qt::WA_TranslucentBackground, true);
-    setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     setFocusPolicy(Qt::NoFocus);
+    setMouseTracking(true);
 
     const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
-    // Cover the workspace to the left of the right-docked 220px companion strip
-    setGeometry(avail.left(), avail.top(), avail.width() - 222, avail.height());
+    // Compact floating capsule: 228px deviation bars + 28px menu button
+    setFixedSize(256, 34);
+    move(avail.left() + 12, avail.top() + 68);
 
-    reloadMarketBreadth();
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
 }
@@ -98,12 +98,10 @@ void HudOverlay::setAlwaysOnTop(bool onTop) {
     const bool wasVisible = isVisible();
     Qt::WindowFlags f = Qt::Window
                         | Qt::FramelessWindowHint
-                        | Qt::WindowTransparentForInput
                         | Qt::WindowDoesNotAcceptFocus;
     if (onTop) f |= Qt::WindowStaysOnTopHint;
     setWindowFlags(f);
     setAttribute(Qt::WA_TranslucentBackground, true);
-    setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     if (wasVisible) show();
 }
@@ -690,12 +688,12 @@ void HudOverlay::reloadMarketBreadth() {
 void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) const {
     const int cardW = 228;
     const int cardH = 34;
-    const int x0 = 12;
-    const int y0 = 68;
+    const int x0 = 0;
+    const int y0 = 0;
     const QColor lv = devLevelColor(d);
 
     // Subtle translucent backdrop, zero harsh border so it blends into TDX black chart
-    p.fillRect(QRectF(x0, y0, cardW, cardH), QColor(0, 0, 0, qMin(135, bgAlpha)));
+    p.fillRect(QRectF(x0, y0, cardW, cardH), QColor(0, 0, 0, qMin(165, bgAlpha)));
 
     auto drawSlimBar = [&](int by, const QString &lbl, double val, double maxV, const QColor &col, const QString &rightTxt) {
         QFont fLbl("PingFang SC", 9, QFont::Medium);
@@ -717,33 +715,99 @@ void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) 
         p.drawText(QRectF(bx + bw + 6, by, cardW - (bx - x0) - bw - 10, 13), Qt::AlignRight | Qt::AlignVCenter, rightTxt);
     };
 
-    const QColor col10 = d.triggered10 ? QColor(255, 65, 65)
-                       : (d.tomorrowZtTriggers ? QColor(255, 155, 45)
-                       : (d.dev10 >= 70.0 ? QColor(235, 195, 60) : QColor(150, 165, 180)));
-    const QString r10 = QString("%1% %2%3")
-        .arg(d.dev10, 0, 'f', 0)
-        .arg(d.price100, 0, 'f', 2)
-        .arg(d.triggered10 ? "!" : (d.tomorrowZtTriggers ? "*" : ""));
-    drawSlimBar(y0 + 3, "10日", d.dev10, 100.0, col10, r10);
+    if (d.valid) {
+        const QColor col10 = d.triggered10 ? QColor(255, 65, 65)
+                           : (d.tomorrowZtTriggers ? QColor(255, 155, 45)
+                           : (d.dev10 >= 70.0 ? QColor(235, 195, 60) : QColor(150, 165, 180)));
+        const QString r10 = QString("%1% %2%3")
+            .arg(d.dev10, 0, 'f', 0)
+            .arg(d.price100, 0, 'f', 2)
+            .arg(d.triggered10 ? "!" : (d.tomorrowZtTriggers ? "*" : ""));
+        drawSlimBar(y0 + 3, "10日", d.dev10, 100.0, col10, r10);
 
-    const QColor col30 = d.triggered30 ? QColor(255, 65, 65)
-                       : (d.dev30 >= 140.0 ? QColor(255, 155, 45) : QColor(125, 130, 145));
-    const QString r30 = QString("%1% %2")
-        .arg(d.dev30, 0, 'f', 0)
-        .arg(d.price200, 0, 'f', 2);
-    drawSlimBar(y0 + 18, "30日", d.dev30, 200.0, col30, r30);
+        const QColor col30 = d.triggered30 ? QColor(255, 65, 65)
+                           : (d.dev30 >= 140.0 ? QColor(255, 155, 45) : QColor(125, 130, 145));
+        const QString r30 = QString("%1% %2")
+            .arg(d.dev30, 0, 'f', 0)
+            .arg(d.price200, 0, 'f', 2);
+        drawSlimBar(y0 + 18, "30日", d.dev30, 200.0, col30, r30);
+    } else {
+        const QString nm = m_snap.stockName.isEmpty() ? "--" : m_snap.stockName.left(4);
+        drawSlimBar(y0 + 3, "10日", 0.0, 100.0, QColor(110, 115, 125), nm);
+        drawSlimBar(y0 + 18, "30日", 0.0, 200.0, QColor(95, 100, 110), "--");
+    }
     Q_UNUSED(lv);
 }
 
 void HudOverlay::paintEvent(QPaintEvent *) {
-    // Only render the minimalist top-left severe deviation progress bar HUD
-    if (!m_snap.deviation.valid) return;
-
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
     const int bgAlpha = static_cast<int>(255 * m_opacity);
+
+    // Left 228px: minimalist deviation bars
     paintDevCard(p, bgAlpha, m_snap.deviation);
+
+    // Right 28px: compact extensible feature menu button (≡)
+    const QRect btnR = menuButtonRect();
+    p.fillRect(btnR, m_menuHovered ? QColor(110, 10, 10, qMin(220, bgAlpha))
+                                   : QColor(18, 18, 22, qMin(185, bgAlpha)));
+    p.setPen(QPen(QColor(80, 20, 20, 180), 1.0));
+    p.drawLine(btnR.left(), 3, btnR.left(), height() - 4);
+
+    p.setPen(m_menuHovered ? QColor(255, 255, 0) : QColor(200, 205, 215));
+    QFont fBtn("PingFang SC", 13, QFont::Bold);
+    p.setFont(fBtn);
+    p.drawText(btnR, Qt::AlignCenter, "≡");
+}
+
+void HudOverlay::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::RightButton) {
+        emit menuRequested(event->globalPosition().toPoint());
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton) {
+        if (menuButtonRect().contains(event->position().toPoint())) {
+            emit menuRequested(mapToGlobal(QPoint(menuButtonRect().left(), height() + 2)));
+            event->accept();
+            return;
+        }
+        m_dragging = true;
+        m_dragOffset = event->globalPosition().toPoint() - frameGeometry().topLeft();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void HudOverlay::mouseMoveEvent(QMouseEvent *event) {
+    const bool hov = menuButtonRect().contains(event->position().toPoint());
+    if (hov != m_menuHovered) {
+        m_menuHovered = hov;
+        setCursor(hov ? Qt::PointingHandCursor : Qt::OpenHandCursor);
+        update();
+    }
+    if (m_dragging && (event->buttons() & Qt::LeftButton)) {
+        move(event->globalPosition().toPoint() - m_dragOffset);
+        event->accept();
+        return;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void HudOverlay::mouseReleaseEvent(QMouseEvent *event) {
+    m_dragging = false;
+    QWidget::mouseReleaseEvent(event);
+}
+
+void HudOverlay::leaveEvent(QEvent *event) {
+    if (m_menuHovered) {
+        m_menuHovered = false;
+        unsetCursor();
+        update();
+    }
+    QWidget::leaveEvent(event);
 }
 
 /* Bottom 3-panel HUD removed per user preference to keep chart unobstructed;

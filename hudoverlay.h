@@ -118,9 +118,14 @@ public:
 
 signals:
     void deviationUpdated(const QString &stockKey);
+    void menuRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
 
 private:
     QString dbPath() const;
@@ -161,4 +166,10 @@ private:
 
     QMap<QString, SectorLeadersInfo> m_sectorLeadersCache;
     QSet<QString> m_sectorLeadersInFlight;
+
+    // Compact draggable capsule + menu button state
+    QRect menuButtonRect() const { return QRect(width() - 28, 0, 28, height()); }
+    bool m_menuHovered = false;
+    bool m_dragging = false;
+    QPoint m_dragOffset;
 };

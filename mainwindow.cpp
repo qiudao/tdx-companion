@@ -10,6 +10,7 @@
 #include <QShortcut>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QApplication>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QUrl>
@@ -78,13 +79,14 @@ MainWindow::MainWindow(QWidget *parent)
         m_btnFrameless->setChecked(!m_btnFrameless->isChecked());
     });
 
-    // Full-Screen Transparent Click-Through Car-HUD
+    // Compact floating deviation capsule + extensible menu button
     m_hud = new HudOverlay(nullptr);
     connect(m_hud, &HudOverlay::deviationUpdated, this, [this](const QString &key) {
         if (!m_limitUpMode && m_peerQuotes.contains(key)) {
             rebuildPeerTable();
         }
     });
+    connect(m_hud, &HudOverlay::menuRequested, this, &MainWindow::showCapsuleMenu);
 
     // Follow Tongdaxin / Parallels foreground & background state on macOS
     m_fgWatcher = new MacForegroundWatcher(this);
@@ -97,7 +99,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_fgWatcher, &MacForegroundWatcher::selfActivatedFromExternal, this, [this]() {
         MacForegroundWatcher::bringTdxWithSelfToFront(this);
     });
-    if (m_hudEnabled && m_tdxFrontmost && m_tdxInKlineView) m_hud->show();
+    if (m_hudEnabled && m_tdxFrontmost) {
+        m_hud->show();
+        MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
+    }
 
     auto *scHud = new QShortcut(QKeySequence("Ctrl+U"), this);
     connect(scHud, &QShortcut::activated, this, [this]() {
@@ -435,9 +440,8 @@ void MainWindow::updateViewStateLabel() {
 }
 
 void MainWindow::syncVisibilityWithTdxForeground() {
-    const bool winActive = isVisible() && !isMinimized();
     if (m_hud) {
-        const bool shouldShowHud = m_hudEnabled && m_tdxFrontmost && m_tdxInKlineView && winActive;
+        const bool shouldShowHud = m_hudEnabled && m_tdxFrontmost;
         if (shouldShowHud) {
             if (!m_hud->isVisible()) m_hud->show();
             MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
@@ -446,6 +450,7 @@ void MainWindow::syncVisibilityWithTdxForeground() {
         }
     }
 
+    const bool winActive = m_drawerOpen && isVisible() && !isMinimized();
     if (winActive) {
         if (m_tdxFrontmost) {
             if (m_alwaysOnTop) {
@@ -499,6 +504,13 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    if (!m_quitting) {
+        // Closing the drawer only hides it; the compact deviation capsule stays alive
+        m_drawerOpen = false;
+        hide();
+        event->ignore();
+        return;
+    }
     if (m_hud) {
         m_hud->close();
         m_hud->deleteLater();
@@ -1521,4 +1533,101 @@ void MainWindow::addStockToWatchlistWithCategory(const QString &stockKey, const 
     m_statusLbl->setText(QString("已加自选 %1 -> [%2] (共%3只)")
                              .arg(stockName.isEmpty() ? stockKey.mid(1) : stockName, finalCat)
                              .arg(m_bridge->watchlistCount()));
+}
+
+void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
+    QMenu menu(this);
+    menu.setStyleSheet(R"(
+        QMenu {
+            background-color: #0D0D10;
+            color: #E0E4EC;
+            border: 1px solid #800000;
+            padding: 4px 0px;
+            font-size: 12px;
+        }
+        QMenu::item {
+            padding: 5px 16px;
+        }
+        QMenu::item:selected {
+            background-color: #6E0000;
+            color: #FFFF00;
+        }
+        QMenu::separator {
+            height: 1px;
+            background: #331010;
+            margin: 3px 8px;
+        }
+    )");
+
+    const QString curName = m_activeStockKey.isEmpty()
+        ? QString()
+        : (m_bridge->stockName(m_activeStockKey).isEmpty() ? m_activeStockKey.mid(1) : m_bridge->stockName(m_activeStockKey));
+
+    // 1. 同类自选 / 热板块强股抽屉
+    const bool peersShowing = m_drawerOpen && isVisible() && !m_limitUpMode;
+    menu.addAction(peersShowing ? "收起同类自选面板" : "同类自选 / 热板块强股", [this, peersShowing]() {
+        if (peersShowing) {
+            m_drawerOpen = false;
+            hide();
+            return;
+        }
+        if (m_limitUpMode && m_btnLimitUp) m_btnLimitUp->setChecked(false);
+        m_drawerOpen = true;
+        show();
+        raise();
+        syncVisibilityWithTdxForeground();
+    });
+
+    // 2. 实时涨停 / 连板梯队抽屉
+    const bool luShowing = m_drawerOpen && isVisible() && m_limitUpMode;
+    menu.addAction(luShowing ? "收起实时涨停榜" : "实时涨停 / 连板梯队", [this, luShowing]() {
+        if (luShowing) {
+            m_drawerOpen = false;
+            hide();
+            return;
+        }
+        m_drawerOpen = true;
+        if (!m_limitUpMode && m_btnLimitUp) m_btnLimitUp->setChecked(true);
+        show();
+        raise();
+        syncVisibilityWithTdxForeground();
+    });
+
+    menu.addSeparator();
+
+    // 3. 当前股一键加入通达信自选
+    if (!m_activeStockKey.isEmpty() && !m_bridge->isInWatchlist(m_activeStockKey)) {
+        menu.addAction(QString("+ 加入通达信自选 (%1)").arg(curName), [this, curName]() {
+            QString cat;
+            if (m_hotFallbackActive && !m_hotBoards.isEmpty() && m_hotBoardIdx >= 0 && m_hotBoardIdx < m_hotBoards.size()) {
+                cat = m_hotBoards[m_hotBoardIdx].name;
+            }
+            addStockToWatchlistWithCategory(m_activeStockKey, curName, cat);
+        });
+    }
+
+    // 4. 同步通达信自选与数据
+    menu.addAction("同步通达信自选 (zxg.blk)", [this]() {
+        onForceSyncCache();
+    });
+
+    menu.addSeparator();
+
+    // 5. 胶囊透明度 & 退出
+    if (m_hud) {
+        menu.addAction(QString("切换透明度 [%1]").arg(m_hud->opacityLabel()), [this]() {
+            m_hud->cycleOpacity();
+        });
+    }
+    menu.addAction("退出伴侣", [this]() {
+        m_quitting = true;
+        if (m_hud) {
+            m_hud->close();
+            m_hud->deleteLater();
+            m_hud = nullptr;
+        }
+        QApplication::quit();
+    });
+
+    menu.exec(globalPos);
 }
