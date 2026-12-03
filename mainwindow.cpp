@@ -27,7 +27,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
     if (m_alwaysOnTop) setWindowFlag(Qt::WindowStaysOnTopHint, true);
-    setGeometry(avail.right() - 220 + 1, avail.top(), 220, avail.height());
+    setGeometry(avail.right() - 172 + 1, avail.top(), 172, avail.height());
 
     connect(m_bridge, &TdxBridge::activeStockDetected, this, &MainWindow::onActiveStockDetected);
     connect(m_bridge, &TdxBridge::viewStateChanged, this,
@@ -206,13 +206,15 @@ void MainWindow::setupUi() {
         }
     });
 
-    ctrlRow->addWidget(m_btnFollow);
-    ctrlRow->addWidget(m_btnLock);
-    ctrlRow->addWidget(m_btnOnTop);
-    ctrlRow->addWidget(m_btnFrameless);
-    ctrlRow->addWidget(m_btnHud);
-    ctrlRow->addWidget(m_btnLimitUp);
-    ctrlRow->addWidget(btnSync);
+    // Keep OnTop / Frameless / HUD toggle buttons hidden off-bar so shortcuts & context menu work seamlessly
+    m_btnOnTop->hide();
+    m_btnFrameless->hide();
+    m_btnHud->hide();
+
+    ctrlRow->addWidget(m_btnFollow, 1);
+    ctrlRow->addWidget(m_btnLock, 1);
+    ctrlRow->addWidget(m_btnLimitUp, 1);
+    ctrlRow->addWidget(btnSync, 1);
     root->addWidget(ctrlBar);
 
     // 3. Classic TDX Stats Bar
@@ -249,9 +251,9 @@ void MainWindow::setupUi() {
     m_limitUpBar->hide();
     root->addWidget(m_limitUpBar);
 
-    // 4. Classic TDX High-Density Peer Table (22px rows, pure black, yellow names, red/green pct, cyan amount)
-    m_peerTable = new QTableWidget(0, 4);
-    m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
+    // 4. Classic TDX High-Density Peer Table (slim 3 columns for 172px narrow bar: 名称 | 涨幅% | 额)
+    m_peerTable = new QTableWidget(0, 3);
+    m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额"});
     m_peerTable->verticalHeader()->setVisible(false);
     m_peerTable->verticalHeader()->setDefaultSectionSize(22);
     m_peerTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -260,9 +262,8 @@ void MainWindow::setupUi() {
     m_peerTable->setShowGrid(true);
     m_peerTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_peerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_peerTable->setColumnWidth(1, 46);
-    m_peerTable->setColumnWidth(2, 52);
-    m_peerTable->setColumnWidth(3, 44);
+    m_peerTable->setColumnWidth(1, 52);
+    m_peerTable->setColumnWidth(2, 38);
     m_peerTable->installEventFilter(this);
 
     connect(m_peerTable, &QTableWidget::cellClicked, this, [this](int row, int) {
@@ -680,6 +681,13 @@ void MainWindow::rebuildPeerTable() {
 
     QSignalBlocker blocker(m_peerTable);
     m_peerTable->clearSpans();
+    if (m_peerTable->columnCount() != 3) {
+        m_peerTable->setColumnCount(3);
+        m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额"});
+        m_peerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        m_peerTable->setColumnWidth(1, 52);
+        m_peerTable->setColumnWidth(2, 38);
+    }
     m_peerTable->setRowCount(list.size());
     int activeRow = -1;
 
@@ -716,13 +724,13 @@ void MainWindow::rebuildPeerTable() {
         auto *c0 = new QTableWidgetItem(displayName);
         c0->setData(Qt::UserRole, q.key);
         c0->setForeground(nameCol);
-        if (!devTip.isEmpty()) c0->setToolTip(devTip);
+        const QString priceTip = q.price > 0 ? QString("现价: %1").arg(q.price, 0, 'f', q.price < 10 ? 3 : 2) : QString();
+        if (!devTip.isEmpty() && !priceTip.isEmpty()) c0->setToolTip(priceTip + "\n" + devTip);
+        else if (!devTip.isEmpty()) c0->setToolTip(devTip);
+        else if (!priceTip.isEmpty()) c0->setToolTip(priceTip);
 
-        auto *c1 = new QTableWidgetItem(q.price > 0 ? QString::number(q.price, 'f', q.price < 10 ? 3 : 2) : "--");
+        auto *c1 = new QTableWidgetItem(q.price > 0 ? QString("%1%2%").arg(q.pct > 0 ? "+" : "").arg(q.pct, 0, 'f', 2) : "--");
         c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-        auto *c2 = new QTableWidgetItem(q.price > 0 ? QString("%1%2%").arg(q.pct > 0 ? "+" : "").arg(q.pct, 0, 'f', 2) : "--");
-        c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
         const double amtYi = q.amount / 10000.0;
         QString amtText = "--";
@@ -731,17 +739,16 @@ void MainWindow::rebuildPeerTable() {
             else if (amtYi >= 10.0) amtText = QString::number(amtYi, 'f', 1);
             else amtText = QString::number(amtYi, 'f', 2);
         }
-        auto *c3 = new QTableWidgetItem(amtText);
-        c3->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c3->setForeground(amtYi >= 10.0 ? QColor("#00FFFF") : QColor("#66B8B8"));
+        auto *c2 = new QTableWidgetItem(amtText);
+        c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        c2->setForeground(amtYi >= 10.0 ? QColor("#00FFFF") : QColor("#66B8B8"));
         if (q.amount > 0) {
-            c3->setToolTip(QString("成交额: %1 亿").arg(amtYi, 0, 'f', 2));
+            c2->setToolTip(QString("成交额: %1 亿").arg(amtYi, 0, 'f', 2));
         }
 
         // Classic TDX Red / Green / White
         const QColor col = q.pct > 0 ? QColor("#FF3232") : (q.pct < 0 ? QColor("#00E600") : QColor("#FFFFFF"));
         c1->setForeground(col);
-        c2->setForeground(col);
 
         if (isActive) {
             QFont f = c0->font(); f.setBold(true);
@@ -749,17 +756,15 @@ void MainWindow::rebuildPeerTable() {
             c0->setBackground(QColor("#000078"));
             c1->setBackground(QColor("#000078"));
             c2->setBackground(QColor("#000078"));
-            c3->setBackground(QColor("#000078"));
         } else if (q.pct >= 9.8) {
-            QFont f = c2->font(); f.setBold(true);
-            c2->setFont(f);
-            c2->setBackground(QColor("#550000"));
+            QFont f = c1->font(); f.setBold(true);
+            c1->setFont(f);
+            c1->setBackground(QColor("#550000"));
         }
 
         m_peerTable->setItem(i, 0, c0);
         m_peerTable->setItem(i, 1, c1);
         m_peerTable->setItem(i, 2, c2);
-        m_peerTable->setItem(i, 3, c3);
     }
 
     if (activeRow >= 0) m_peerTable->selectRow(activeRow);
@@ -816,17 +821,21 @@ void MainWindow::onToggleLimitUpMode(bool checked) {
     m_reasonBar->setVisible(checked);
     applyLimitUpWidth(checked);
     if (checked) {
+        m_peerTable->setColumnCount(4);
         m_limitUpTimer->start();
         m_statusLbl->setText("加载实时涨停池...");
         m_bridge->fetchLimitUpSnapshot();
         rebuildLimitUpTable();
     } else {
         m_limitUpTimer->stop();
-        m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
-        m_peerTable->setColumnWidth(1, 46);
-        m_peerTable->setColumnWidth(2, 52);
-        m_peerTable->setColumnWidth(3, 44);
-        if (!m_curCategory.isEmpty()) {
+        m_peerTable->setColumnCount(3);
+        m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额"});
+        m_peerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        m_peerTable->setColumnWidth(1, 52);
+        m_peerTable->setColumnWidth(2, 38);
+        if (m_hotFallbackActive) {
+            rebuildHotFallbackTable();
+        } else if (!m_curCategory.isEmpty()) {
             m_categoryLbl->setText(QString("[%1]").arg(m_curCategory));
             rebuildPeerTable();
         } else if (!m_activeStockKey.isEmpty()) {
@@ -1428,10 +1437,11 @@ void MainWindow::fetchHotPeersForBoard(const HotBoardInfo &board) {
 void MainWindow::rebuildHotFallbackTable() {
     if (!m_hotFallbackActive || m_limitUpMode) return;
 
-    m_peerTable->setHorizontalHeaderLabels({"名称", "现价", "涨幅%", "额(亿)"});
-    m_peerTable->setColumnWidth(1, 46);
-    m_peerTable->setColumnWidth(2, 52);
-    m_peerTable->setColumnWidth(3, 44);
+    m_peerTable->setColumnCount(3);
+    m_peerTable->setHorizontalHeaderLabels({"名称", "涨幅%", "额"});
+    m_peerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_peerTable->setColumnWidth(1, 52);
+    m_peerTable->setColumnWidth(2, 38);
 
     int upCnt = 0, downCnt = 0, ztCnt = 0;
     double sumPct = 0.0;
@@ -1471,30 +1481,24 @@ void MainWindow::rebuildHotFallbackTable() {
                            .arg(it.pct5d, 0, 'f', 2)
                            .arg(it.amtYi, 0, 'f', 2));
 
-        auto *c1 = new QTableWidgetItem(QString::number(it.price, 'f', 2));
+        auto *c1 = new QTableWidgetItem(QString("%1%2%").arg(it.pct >= 0 ? "+" : "").arg(it.pct, 0, 'f', 1));
         c1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         c1->setForeground(pctColor);
 
-        auto *c2 = new QTableWidgetItem(QString("%1%2%").arg(it.pct >= 0 ? "+" : "").arg(it.pct, 0, 'f', 1));
+        auto *c2 = new QTableWidgetItem(QString::number(it.amtYi, 'f', 1));
         c2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c2->setForeground(pctColor);
-
-        auto *c3 = new QTableWidgetItem(QString::number(it.amtYi, 'f', 1));
-        c3->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        c3->setForeground(QColor(0, 220, 220));
+        c2->setForeground(QColor(0, 220, 220));
 
         if (isActive) {
             const QBrush bg(QColor(26, 53, 85));
             c0->setBackground(bg);
             c1->setBackground(bg);
             c2->setBackground(bg);
-            c3->setBackground(bg);
         }
 
         m_peerTable->setItem(i, 0, c0);
         m_peerTable->setItem(i, 1, c1);
         m_peerTable->setItem(i, 2, c2);
-        m_peerTable->setItem(i, 3, c3);
     }
 
     if (activeRow >= 0) {

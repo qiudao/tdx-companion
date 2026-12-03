@@ -119,7 +119,6 @@ void HudOverlay::updateSnapshot(const HudSnapshot &snap) {
         } else {
             fetchStockBarsForDeviation(m_snap.stockKey);
         }
-        fetchSectorLeadersIfNeeded(m_snap.stockKey);
     }
     update();
 }
@@ -737,6 +736,20 @@ void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) 
 }
 
 void HudOverlay::paintEvent(QPaintEvent *) {
+    // Only render the minimalist top-left severe deviation progress bar HUD
+    if (!m_snap.deviation.valid) return;
+
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    const int bgAlpha = static_cast<int>(255 * m_opacity);
+    paintDevCard(p, bgAlpha, m_snap.deviation);
+}
+
+/* Bottom 3-panel HUD removed per user preference to keep chart unobstructed;
+ * only the minimalist deviation HUD card is kept above. */
+#if 0
+void HudOverlay::paintLegacyBottomHud(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
@@ -1018,6 +1031,7 @@ void HudOverlay::paintEvent(QPaintEvent *) {
         paintDevCard(p, bgAlpha, m_snap.deviation);
     }
 }
+#endif
 
 bool HudOverlay::isNoiseBoardName(const QString &name) {
     static const QStringList noise = {

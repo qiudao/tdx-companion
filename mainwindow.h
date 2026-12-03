@@ -91,7 +91,7 @@ private:
     bool m_limitUpMode = false;
     QString m_limitUpPool = "plate"; // "plate" | "lbc" | "zb" | "dt"
     QString m_limitUpPlateFilter;    // empty = all plates
-    int m_savedNormalWidth = 220;
+    int m_savedNormalWidth = 172;
     LimitUpSnapshot m_limitUpSnap;
 
     // Auto hot-sector fallback when viewing a non-watchlist stock (watchlist always takes priority)
