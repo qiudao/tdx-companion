@@ -47,9 +47,8 @@ HudOverlay::HudOverlay(QWidget *parent)
     setFocusPolicy(Qt::NoFocus);
 
     const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
-    // Pure minimalist top-left click-through deviation bar (228x34)
-    setFixedSize(228, 34);
-    move(avail.left() + 12, avail.top() + 68);
+    // Keep exact original full-screen click-through coordinate frame so (12, 68) stays pixel-identical
+    setGeometry(avail.left(), avail.top(), avail.width(), avail.height());
 
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
@@ -216,9 +215,9 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
     if (sym.isEmpty() || m_emBackfillInFlight.contains(key)) return;
     m_emBackfillInFlight.insert(key);
 
-    // Use Tencent daily kline API (much more reliable than push2his.eastmoney.com which rate-limits)
+    // Use Tencent raw daily kline API (fqkline returns HTTP 501; kline/kline is fast & accurate for deviation)
     const QString urlStr = QString(
-        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%1,day,,,45,qfq").arg(sym);
+        "https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=%1,day,,,45").arg(sym);
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(6000);
     req.setRawHeader("User-Agent", "Mozilla/5.0");
@@ -231,8 +230,8 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
         if (!ok || raw.isEmpty()) return;
 
         const QJsonObject symObj = QJsonDocument::fromJson(raw).object().value("data").toObject().value(sym).toObject();
-        QJsonArray klines = symObj.value("qfqday").toArray();
-        if (klines.isEmpty()) klines = symObj.value("day").toArray();
+        QJsonArray klines = symObj.value("day").toArray();
+        if (klines.isEmpty()) klines = symObj.value("qfqday").toArray();
         QVector<DailyBarLite> bars;
         bars.reserve(klines.size());
         const int todayInt = QDate::currentDate().toString("yyyyMMdd").toInt();
@@ -691,8 +690,8 @@ void HudOverlay::reloadMarketBreadth() {
 void HudOverlay::paintDevCard(QPainter &p, int bgAlpha, const DeviationInfo &d) const {
     const int cardW = 228;
     const int cardH = 34;
-    const int x0 = 0;
-    const int y0 = 0;
+    const int x0 = 12;
+    const int y0 = 68;
     const QColor lv = devLevelColor(d);
 
     // Subtle translucent backdrop, zero harsh border so it blends into TDX black chart
