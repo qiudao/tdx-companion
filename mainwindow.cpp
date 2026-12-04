@@ -99,7 +99,9 @@ MainWindow::MainWindow(QWidget *parent)
         syncVisibilityWithTdxForeground();
     });
     connect(m_fgWatcher, &MacForegroundWatcher::selfActivatedFromExternal, this, [this]() {
-        MacForegroundWatcher::bringTdxWithSelfToFront(this);
+        if (m_drawerOpen && isVisible()) {
+            MacForegroundWatcher::bringTdxWithSelfToFront(this);
+        }
     });
     if (m_tdxFrontmost) {
         m_floatBtn->show();
@@ -1582,22 +1584,7 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
         ? QString()
         : (m_bridge->stockName(m_activeStockKey).isEmpty() ? m_activeStockKey.mid(1) : m_bridge->stockName(m_activeStockKey));
 
-    // 1. 同类自选 / 热板块强股抽屉
-    const bool peersShowing = m_drawerOpen && isVisible() && !m_limitUpMode;
-    menu.addAction(peersShowing ? "收起同类自选面板" : "同类自选 / 热板块强股", [this, peersShowing]() {
-        if (peersShowing) {
-            m_drawerOpen = false;
-            hide();
-            return;
-        }
-        if (m_limitUpMode && m_btnLimitUp) m_btnLimitUp->setChecked(false);
-        m_drawerOpen = true;
-        show();
-        raise();
-        syncVisibilityWithTdxForeground();
-    });
-
-    // 2. 实时涨停 / 连板梯队抽屉
+    // 1. 实时涨停 / 连板梯队抽屉
     const bool luShowing = m_drawerOpen && isVisible() && m_limitUpMode;
     menu.addAction(luShowing ? "收起实时涨停榜" : "实时涨停 / 连板梯队", [this, luShowing]() {
         if (luShowing) {
@@ -1605,6 +1592,7 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
             hide();
             return;
         }
+        setWindowTitle("实时涨停榜");
         m_drawerOpen = true;
         if (!m_limitUpMode && m_btnLimitUp) m_btnLimitUp->setChecked(true);
         show();
