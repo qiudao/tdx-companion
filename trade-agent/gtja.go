@@ -152,12 +152,26 @@ func handleGTJANav(w http.ResponseWriter, r *http.Request) {
 $p = Get-GTJAProc
 if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
 [GTJAUtil]::Focus($p.MainWindowHandle)
-[System.Windows.Forms.SendKeys]::SendWait("%s")
-Start-Sleep -Milliseconds 450
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$clicked = $false
+$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($ni in $navItems) {
+  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "%s") {
+    $nr = $ni.Current.BoundingRectangle
+    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
+      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
+      $clicked = $true
+      break
+    }
+  }
+}
+if (-not $clicked) {
+  [System.Windows.Forms.SendKeys]::SendWait("%s")
+}
+Start-Sleep -Milliseconds 450
 $sum = Read-GTJASummary $root
-@{ok=$true; broker="gtja"; nav="%s"; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`, fk, label)
+@{ok=$true; broker="gtja"; nav="%s"; clicked=$clicked; summary=$sum} | ConvertTo-Json -Compress -Depth 5
+`, label, fk, label)
 	res, err := runGTJAPowerShell(script, 12)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "err": err.Error()})
@@ -188,9 +202,11 @@ func gtjaRunPrefillOrSubmit(req gtjaOrderReq, doSubmit bool) (map[string]any, er
 		return nil, fmt.Errorf("code must be 6 digits")
 	}
 	fk := "{F1}"
+	navLabel := "普通买入(F1)"
 	btnName := "普通买入"
 	if side == "sell" {
 		fk = "{F2}"
+		navLabel = "普通卖出(F2)"
 		btnName = "普通卖出"
 	}
 	priceStr := ""
@@ -206,10 +222,25 @@ func gtjaRunPrefillOrSubmit(req gtjaOrderReq, doSubmit bool) (map[string]any, er
 $p = Get-GTJAProc
 if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
 [GTJAUtil]::Focus($p.MainWindowHandle)
-[System.Windows.Forms.SendKeys]::SendWait("%s")
-Start-Sleep -Milliseconds 450
-
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$clicked = $false
+$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($ni in $navItems) {
+  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "%s") {
+    $nr = $ni.Current.BoundingRectangle
+    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
+      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
+      $clicked = $true
+      break
+    }
+  }
+}
+if (-not $clicked) {
+  [System.Windows.Forms.SendKeys]::SendWait("%s")
+}
+Start-Sleep -Milliseconds 500
+
+$wr = $root.Current.BoundingRectangle
 $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 
 $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null; $nameLbl = $null
@@ -218,7 +249,9 @@ foreach ($it in $all) {
   $nm = $it.Current.Name
   $r = $it.Current.BoundingRectangle
   if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-  if ($ct -eq "Edit" -and $r.X -ge 350 -and $r.X -le 600 -and $r.Y -ge 260 -and $r.Y -le 420 -and -not $codeEdit) { $codeEdit = $it }
+  $rx = $r.X - $wr.X
+  $ry = $r.Y - $wr.Y
+  if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
   if ($ct -eq "Text" -and $nm -eq "名称" -and -not $nameLbl) { $nameLbl = $it }
   if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
   if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
@@ -259,11 +292,13 @@ foreach ($it in $all2) {
   $nm = $it.Current.Name
   $r = $it.Current.BoundingRectangle
   if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+  $rx = $r.X - $wr.X
+  $ry = $r.Y - $wr.Y
   if ($ct -eq "Edit" -and [Math]::Abs($r.Y - $cr.Y) -lt 10) {
     $vp = $null
     if ($it.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $codeVal = $vp.Current.Value }
   }
-  if ($ct -eq "Text" -and $nm -ne "" -and $r.X -ge 330 -and $r.X -le 900 -and $r.Y -ge 240 -and $r.Y -le 780) {
+  if ($ct -eq "Text" -and $nm -ne "" -and $rx -ge 140 -and $rx -le 720 -and $ry -ge 80 -and $ry -le 560) {
     $formTexts += $nm
   }
 }
@@ -278,7 +313,7 @@ if ("%v" -eq "true" -and $submitBtn) {
 
 $sum = Read-GTJASummary $root
 @{ok=$true; broker="gtja"; side="%s"; code="%s"; code_val=$codeVal; price="%s"; qty="%s"; submitted=$submitted; form_texts=$formTexts; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`, fk, btnName, code, priceStr, priceStr, qtyStr, qtyStr, doSubmit, side, code, priceStr, qtyStr)
+`, navLabel, fk, btnName, code, priceStr, priceStr, qtyStr, qtyStr, doSubmit, side, code, priceStr, qtyStr)
 
 	return runGTJAPowerShell(script, 18)
 }
