@@ -304,16 +304,38 @@ foreach ($it in $all2) {
 }
 
 $submitted = $false
+$dialogs = @()
 if ("%v" -eq "true" -and $submitBtn) {
   $sr = $submitBtn.Current.BoundingRectangle
   [GTJAUtil]::ClickAt([int]($sr.X + $sr.Width / 2), [int]($sr.Y + $sr.Height / 2))
-  Start-Sleep -Milliseconds 500
+  Start-Sleep -Milliseconds 600
   $submitted = $true
+  if ("%v" -eq "true") {
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+    for ($di = 0; $di -lt 3; $di++) {
+      $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+      $hit = $false
+      foreach ($w in $wins) {
+        $wn = $w.Current.Name
+        if ($wn -ne "" -and $wn -ne "国泰海通交易") {
+          $hit = $true
+          $dialogs += $wn
+          try { $w.SetFocus() } catch {}
+          Start-Sleep -Milliseconds 150
+          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+          Start-Sleep -Milliseconds 700
+          break
+        }
+      }
+      if (-not $hit) { break }
+    }
+  }
 }
 
 $sum = Read-GTJASummary $root
-@{ok=$true; broker="gtja"; side="%s"; code="%s"; code_val=$codeVal; price="%s"; qty="%s"; submitted=$submitted; form_texts=$formTexts; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`, navLabel, fk, btnName, code, priceStr, priceStr, qtyStr, qtyStr, doSubmit, side, code, priceStr, qtyStr)
+@{ok=$true; broker="gtja"; side="%s"; code="%s"; code_val=$codeVal; price="%s"; qty="%s"; submitted=$submitted; dialogs=$dialogs; form_texts=$formTexts; summary=$sum} | ConvertTo-Json -Compress -Depth 5
+`, navLabel, fk, btnName, code, priceStr, priceStr, qtyStr, qtyStr, doSubmit, req.ConfirmDialog, side, code, priceStr, qtyStr)
 
 	return runGTJAPowerShell(script, 18)
 }
@@ -364,9 +386,17 @@ func handleGTJAScreenshot(w http.ResponseWriter, r *http.Request) {
 	tops := findTopWindowsByPID(pid, false)
 	var mainHwnd uintptr
 	for _, t := range tops {
-		if strings.Contains(t.Text, "国泰海通") || strings.Contains(t.Class, "Qt5") {
+		if strings.Contains(t.Text, "国泰海通") {
 			mainHwnd = t.Hwnd
 			break
+		}
+	}
+	if mainHwnd == 0 {
+		for _, t := range tops {
+			if strings.Contains(t.Class, "Qt5") {
+				mainHwnd = t.Hwnd
+				break
+			}
 		}
 	}
 	if mainHwnd == 0 && len(tops) > 0 {
@@ -389,8 +419,9 @@ func handleGTJAScreenshot(w http.ResponseWriter, r *http.Request) {
 }
 
 type gtjaCancelReq struct {
-	Scope   string `json:"scope"` // "all" (default) | "buy" | "sell"
-	Confirm bool   `json:"confirm"`
+	Scope         string `json:"scope"` // "all" (default) | "buy" | "sell"
+	Confirm       bool   `json:"confirm"`
+	ConfirmDialog bool   `json:"confirm_dialog"`
 }
 
 func handleGTJACancel(w http.ResponseWriter, r *http.Request) {
@@ -413,9 +444,23 @@ func handleGTJACancel(w http.ResponseWriter, r *http.Request) {
 $p = Get-GTJAProc
 if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
 [GTJAUtil]::Focus($p.MainWindowHandle)
-[System.Windows.Forms.SendKeys]::SendWait("{F3}")
-Start-Sleep -Milliseconds 450
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$navClicked = $false
+$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($ni in $navItems) {
+  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "撤单(F3)") {
+    $nr = $ni.Current.BoundingRectangle
+    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
+      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
+      $navClicked = $true
+      break
+    }
+  }
+}
+if (-not $navClicked) {
+  [System.Windows.Forms.SendKeys]::SendWait("{F3}")
+}
+Start-Sleep -Milliseconds 450
 $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 $target = $null
 foreach ($it in $all) {
@@ -425,9 +470,38 @@ foreach ($it in $all) {
 if (-not $target) { @{ok=$false; err="cancel button %s not found"} | ConvertTo-Json -Compress; exit 0 }
 $tr = $target.Current.BoundingRectangle
 [GTJAUtil]::ClickAt([int]($tr.X + $tr.Width / 2), [int]($tr.Y + $tr.Height / 2))
-Start-Sleep -Milliseconds 450
-@{ok=$true; broker="gtja"; clicked="%s"} | ConvertTo-Json -Compress
-`, btnLabel, btnLabel, btnLabel)
+Start-Sleep -Milliseconds 500
+$dialogs = @()
+if ("%v" -eq "true") {
+  $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+  $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+  for ($di = 0; $di -lt 3; $di++) {
+    $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+    $hit = $false
+    foreach ($w in $wins) {
+      $wn = $w.Current.Name
+      if ($wn -ne "" -and $wn -ne "国泰海通交易") {
+        $hit = $true
+        $dialogs += $wn
+        $wr = $w.Current.BoundingRectangle
+        try { $w.SetFocus() } catch {}
+        Start-Sleep -Milliseconds 150
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        Start-Sleep -Milliseconds 650
+        # If result dialog still open (e.g. progress summary with bottom center OK button), click it
+        $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
+        if ($still -and $wr.Width -gt 450 -and $wr.Height -gt 200) {
+          [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
+          Start-Sleep -Milliseconds 400
+        }
+        break
+      }
+    }
+    if (-not $hit) { break }
+  }
+}
+@{ok=$true; broker="gtja"; clicked="%s"; dialogs=$dialogs} | ConvertTo-Json -Compress -Depth 4
+`, btnLabel, btnLabel, req.ConfirmDialog, btnLabel)
 
 	res, err := runGTJAPowerShell(script, 15)
 	if err != nil {
