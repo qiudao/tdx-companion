@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,7 +365,21 @@ func (w *gtjaWorker) ensureStartedLocked() error {
 	}
 	w.closeLocked()
 
-	cmd := exec.Command("powershell", "-NoProfile", "-NoLogo", "-Command", "-")
+	scriptDir := os.Getenv("LOCALAPPDATA")
+	if scriptDir == "" {
+		scriptDir = `C:\hongjing`
+	} else {
+		scriptDir = filepath.Join(scriptDir, "trade-agent")
+	}
+	_ = os.MkdirAll(scriptDir, 0755)
+	scriptPath := filepath.Join(scriptDir, "gtja_worker.ps1")
+	// Write UTF-8 with BOM so Windows PowerShell 5.1 parses Chinese literals cleanly
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	if err := os.WriteFile(scriptPath, append(bom, []byte(gtjaWorkerScript)...), 0600); err != nil {
+		return err
+	}
+
+	cmd := exec.Command("powershell", "-NoProfile", "-NoLogo", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -375,11 +391,6 @@ func (w *gtjaWorker) ensureStartedLocked() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
-	}
-	// Send bootstrap script
-	if _, err := io.WriteString(stdin, gtjaWorkerScript+"\n"); err != nil {
-		_ = cmd.Process.Kill()
 		return err
 	}
 	rdr := bufio.NewReaderSize(stdout, 512*1024)
