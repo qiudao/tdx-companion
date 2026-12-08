@@ -199,32 +199,37 @@ function Handle-Req($req) {
     $fc = $null
     if ($script:formCache.ContainsKey($cacheKey)) { $fc = $script:formCache[$cacheKey] }
     if (-not $fc) {
-      $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-      $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
-      foreach ($it in $all) {
-        $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-        $nm = $it.Current.Name
-        $r = $it.Current.BoundingRectangle
-        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-        $rx = $r.X - $wr.X
-        $ry = $r.Y - $wr.Y
-        if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
-        if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
-        if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
-        if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+      for ($scanTry = 0; $scanTry -lt 3; $scanTry++) {
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
+        foreach ($it in $all) {
+          $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
+          $nm = $it.Current.Name
+          $r = $it.Current.BoundingRectangle
+          if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+          $rx = $r.X - $wr.X
+          $ry = $r.Y - $wr.Y
+          if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
+          if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
+          if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
+          if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+        }
+        if ($codeEdit -and $priceLbl -and $qtyLbl -and $submitBtn) {
+          $cr = $codeEdit.Current.BoundingRectangle
+          $fc = @{
+            inputRX = [int](($cr.X - $wr.X) + 80)
+            codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
+            priceRY = [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2)
+            qtyRY   = [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2)
+            subRX   = [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2)
+            subRY   = [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2)
+          }
+          $script:formCache[$cacheKey] = $fc
+          break
+        }
+        Start-Sleep -Milliseconds 120
       }
-      if (-not $codeEdit) { return @{ok=$false; err="gtja code Edit not found"} }
-      $cr = $codeEdit.Current.BoundingRectangle
-      $inputRX = [int](($cr.X - $wr.X) + 80)
-      $fc = @{
-        inputRX = $inputRX
-        codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
-        priceRY = if ($priceLbl) { [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
-        qtyRY   = if ($qtyLbl) { [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
-        subRX   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2) } else { 0 }
-        subRY   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2) } else { 0 }
-      }
-      $script:formCache[$cacheKey] = $fc
+      if (-not $fc) { return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
     }
     $inputX = [int]($wr.X + $fc.inputRX)
     [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.codeRY))
@@ -284,32 +289,37 @@ function Handle-Req($req) {
       $fc = $script:formCache[$cacheKey]
     }
     if (-not $fc) {
-      $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-      $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
-      foreach ($it in $all) {
-        $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-        $nm = $it.Current.Name
-        $r = $it.Current.BoundingRectangle
-        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-        $rx = $r.X - $wr.X
-        $ry = $r.Y - $wr.Y
-        if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
-        if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
-        if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
-        if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+      for ($scanTry = 0; $scanTry -lt 3; $scanTry++) {
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
+        foreach ($it in $all) {
+          $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
+          $nm = $it.Current.Name
+          $r = $it.Current.BoundingRectangle
+          if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+          $rx = $r.X - $wr.X
+          $ry = $r.Y - $wr.Y
+          if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
+          if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
+          if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
+          if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+        }
+        if ($codeEdit -and $priceLbl -and $qtyLbl -and $submitBtn) {
+          $cr = $codeEdit.Current.BoundingRectangle
+          $fc = @{
+            inputRX = [int](($cr.X - $wr.X) + 80)
+            codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
+            priceRY = [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2)
+            qtyRY   = [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2)
+            subRX   = [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2)
+            subRY   = [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2)
+          }
+          $script:formCache[$cacheKey] = $fc
+          break
+        }
+        Start-Sleep -Milliseconds 120
       }
-      if (-not $codeEdit) { return @{ok=$false; err="gtja code Edit not found"} }
-      $cr = $codeEdit.Current.BoundingRectangle
-      $inputRX = [int](($cr.X - $wr.X) + 80)
-      $fc = @{
-        inputRX = $inputRX
-        codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
-        priceRY = if ($priceLbl) { [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
-        qtyRY   = if ($qtyLbl) { [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
-        subRX   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2) } else { 0 }
-        subRY   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2) } else { 0 }
-      }
-      $script:formCache[$cacheKey] = $fc
+      if (-not $fc) { return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
     }
 
     $inputX = [int]($wr.X + $fc.inputRX)
