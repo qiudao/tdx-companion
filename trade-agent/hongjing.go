@@ -320,6 +320,18 @@ func dispatchTradeAction(msg hjMessage) {
 		method = http.MethodPost
 		path = "/auth/login-all"
 		reqBody = msg.Payload
+	case "trade.batch.order":
+		method = http.MethodPost
+		path = "/batch/order"
+		reqBody = msg.Payload
+	case "trade.batch.cancel":
+		method = http.MethodPost
+		path = "/batch/cancel"
+		reqBody = msg.Payload
+	case "trade.layout.tile":
+		method = http.MethodPost
+		path = "/layout/tile"
+		reqBody = msg.Payload
 	default:
 		sendHongjingResponse(msg, map[string]any{"ok": false, "err": "unknown trade action: " + msg.Action})
 		return

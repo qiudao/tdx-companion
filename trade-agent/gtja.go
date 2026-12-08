@@ -188,6 +188,89 @@ function Handle-Req($req) {
     return @{ok=$true; broker="gtja"; nav=$req.label; clicked=$clicked; summary=$sum}
   }
 
+  if ($op -eq "order_step1") {
+    $t0 = [DateTime]::UtcNow
+    [GTJAUtil]::Focus($p.MainWindowHandle)
+    Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
+    Start-Sleep -Milliseconds 130
+
+    Reset-CacheIfResized $wr
+    $cacheKey = $req.side
+    $fc = $null
+    if ($script:formCache.ContainsKey($cacheKey)) { $fc = $script:formCache[$cacheKey] }
+    if (-not $fc) {
+      $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
+      foreach ($it in $all) {
+        $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
+        $nm = $it.Current.Name
+        $r = $it.Current.BoundingRectangle
+        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+        $rx = $r.X - $wr.X
+        $ry = $r.Y - $wr.Y
+        if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
+        if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
+        if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
+        if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+      }
+      if (-not $codeEdit) { return @{ok=$false; err="gtja code Edit not found"} }
+      $cr = $codeEdit.Current.BoundingRectangle
+      $inputRX = [int](($cr.X - $wr.X) + 80)
+      $fc = @{
+        inputRX = $inputRX
+        codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
+        priceRY = if ($priceLbl) { [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
+        qtyRY   = if ($qtyLbl) { [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
+        subRX   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2) } else { 0 }
+        subRY   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2) } else { 0 }
+      }
+      $script:formCache[$cacheKey] = $fc
+    }
+    $inputX = [int]($wr.X + $fc.inputRX)
+    [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.codeRY))
+    [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.code)")
+    # Return immediately without sleeping so Guosheng can interleave during quote load!
+    return @{ok=$true; broker="gtja"; stage="step1"; elapsed_ms=[int](([DateTime]::UtcNow - $t0).TotalMilliseconds)}
+  }
+
+  if ($op -eq "order_step2") {
+    $t0 = [DateTime]::UtcNow
+    [GTJAUtil]::Focus($p.MainWindowHandle)
+    $fc = $script:formCache[$req.side]
+    if (-not $fc) { return @{ok=$false; err="gtja form cache missing for step2"} }
+    $inputX = [int]($wr.X + $fc.inputRX)
+    if ($req.price -ne "" -and $fc.priceRY -gt 0) {
+      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.priceRY))
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price)")
+      Start-Sleep -Milliseconds 60
+    }
+    if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
+      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.qtyRY))
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty)")
+      Start-Sleep -Milliseconds 60
+    }
+    $submitted = $false
+    $dialogs = @()
+    if ($req.do_submit -eq $true -and $fc.subRX -gt 0) {
+      [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
+      $submitted = $true
+      if ($req.confirm_dialog -eq $true) {
+        $dialogs = Confirm-GTJADialogs $p.Id 3
+      }
+    }
+    return @{
+      ok         = $true
+      broker     = "gtja"
+      side       = $req.side
+      code       = $req.code
+      price      = $req.price
+      qty        = $req.qty
+      submitted  = $submitted
+      dialogs    = $dialogs
+      elapsed_ms = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
+    }
+  }
+
   if ($op -eq "order") {
     $t0 = [DateTime]::UtcNow
     [GTJAUtil]::Focus($p.MainWindowHandle)

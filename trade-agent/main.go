@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "0.9.7"
+	agentVersion = "0.9.8"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )
@@ -884,6 +884,11 @@ func main() {
 	mux.HandleFunc("/auth/credentials", withAuth(handleAuthSet))
 	mux.HandleFunc("/auth/config", withAuth(handleAuthConfig))
 	mux.HandleFunc("/auth/login-all", withAuth(handleAuthLoginAll))
+
+	// Cooperative interleaved batch order/cancel + side-by-side layout tiling
+	mux.HandleFunc("/batch/order", withAuth(handleBatchOrder))
+	mux.HandleFunc("/batch/cancel", withAuth(handleBatchCancel))
+	mux.HandleFunc("/layout/tile", withAuth(handleLayoutTile))
 
 	_ = http.ListenAndServe(addr, mux)
 }

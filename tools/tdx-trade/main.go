@@ -581,6 +581,34 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 			return nil
 		}
 
+		if len(brokers) > 1 {
+			tb := time.Now()
+			res, err := c.Call(ctx, "trade.batch.order", map[string]any{
+				"brokers":        brokers,
+				"side":           side,
+				"code":           q.Code,
+				"price":          price,
+				"qty":            qty,
+				"confirm":        !prefillOnly,
+				"confirm_dialog": !prefillOnly && !noDialog,
+				"prefill_only":   prefillOnly,
+			}, 25*time.Second)
+			if err != nil {
+				fmt.Printf("  [batch] ERROR (%dms): %v\n", time.Since(tb).Milliseconds(), err)
+			} else {
+				if rmap, ok := res["results"].(map[string]any); ok {
+					for _, b := range brokers {
+						if bm, ok := rmap[b].(map[string]any); ok {
+							fmt.Printf("  [%s] ok=%v submitted=%v elapsed=%vms dialogs=%v err=%v\n",
+								b, bm["ok"], bm["submitted"], bm["elapsed_ms"], bm["dialogs"], bm["err"])
+						}
+					}
+				}
+				fmt.Printf("服务端交错耗时: %vms | 端到端总耗时: %dms\n", res["elapsed_ms"], time.Since(t0).Milliseconds())
+			}
+			return nil
+		}
+
 		for _, b := range brokers {
 			tb := time.Now()
 			var action string
@@ -649,6 +677,29 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 			return err
 		}
 		t0 := time.Now()
+		if len(brokers) > 1 {
+			res, err := c.Call(ctx, "trade.batch.cancel", map[string]any{
+				"brokers":        brokers,
+				"scope":          scope,
+				"confirm":        true,
+				"confirm_dialog": true,
+			}, 20*time.Second)
+			if err != nil {
+				fmt.Printf("  [batch] CANCEL ERROR (%dms): %v\n", time.Since(t0).Milliseconds(), err)
+			} else {
+				if rmap, ok := res["results"].(map[string]any); ok {
+					for _, b := range brokers {
+						if bm, ok := rmap[b].(map[string]any); ok {
+							fmt.Printf("  [%s] CANCEL ok=%v elapsed=%vms dialogs=%v err=%v\n",
+								b, bm["ok"], bm["elapsed_ms"], bm["dialogs"], bm["err"])
+						}
+					}
+				}
+				fmt.Printf("服务端并发撤单耗时: %vms | 端到端总耗时: %dms\n", res["elapsed_ms"], time.Since(t0).Milliseconds())
+			}
+			return nil
+		}
+
 		for _, b := range brokers {
 			tb := time.Now()
 			action := "trade.gtja.cancel"
@@ -683,6 +734,16 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 	case "login", "l", "登录":
 		t0 := time.Now()
 		res, err := c.Call(ctx, "trade.auth.login_all", map[string]any{}, 50*time.Second)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Printf("%s\n(%dms)\n", string(raw), time.Since(t0).Milliseconds())
+		return nil
+
+	case "tile", "layout", "分屏":
+		t0 := time.Now()
+		res, err := c.Call(ctx, "trade.layout.tile", map[string]any{}, 10*time.Second)
 		if err != nil {
 			return err
 		}
