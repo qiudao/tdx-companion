@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "0.9.2"
+	agentVersion = "0.9.3"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )
@@ -837,6 +837,7 @@ func main() {
 		addr = defaultAddr
 	}
 	startKeepaliveLoop()
+	startDailyAutoLoginLoop()
 	startHongjingRegisterLoop("trade", agentVersion, 19877)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/message", handleHongjingMessage)
@@ -873,6 +874,14 @@ func main() {
 	mux.HandleFunc("/gtja/submit", withAuth(handleGTJASubmit))
 	mux.HandleFunc("/gtja/cancel", withAuth(handleGTJACancel))
 	mux.HandleFunc("/gtja/screenshot", withAuth(handleGTJAScreenshot))
+	mux.HandleFunc("/gtja/login", withAuth(handleGTJALogin))
+
+	// Guosheng login & encrypted DPAPI credential management + daily auto-login
+	mux.HandleFunc("/gs/login", withAuth(handleGSLogin))
+	mux.HandleFunc("/auth/status", withAuth(handleAuthStatus))
+	mux.HandleFunc("/auth/credentials", withAuth(handleAuthSet))
+	mux.HandleFunc("/auth/config", withAuth(handleAuthConfig))
+	mux.HandleFunc("/auth/login-all", withAuth(handleAuthLoginAll))
 
 	_ = http.ListenAndServe(addr, mux)
 }

@@ -111,7 +111,7 @@ func localHTTP(method, path string, body []byte) (int, []byte, http.Header, erro
 	if authToken != "" {
 		req.Header.Set("X-Trade-Token", authToken)
 	}
-	client := &http.Client{Timeout: 25 * time.Second}
+	client := &http.Client{Timeout: 55 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, nil, err
@@ -296,6 +296,28 @@ func dispatchTradeAction(msg hjMessage) {
 	case "trade.gtja.screenshot":
 		path = "/gtja/screenshot"
 		isPNG = true
+	case "trade.gtja.login":
+		method = http.MethodPost
+		path = "/gtja/login"
+		reqBody = msg.Payload
+	case "trade.gs.login":
+		method = http.MethodPost
+		path = "/gs/login"
+		reqBody = msg.Payload
+	case "trade.auth.status":
+		path = "/auth/status"
+	case "trade.auth.set":
+		method = http.MethodPost
+		path = "/auth/credentials"
+		reqBody = msg.Payload
+	case "trade.auth.config":
+		method = http.MethodPost
+		path = "/auth/config"
+		reqBody = msg.Payload
+	case "trade.auth.login_all":
+		method = http.MethodPost
+		path = "/auth/login-all"
+		reqBody = msg.Payload
 	default:
 		sendHongjingResponse(msg, map[string]any{"ok": false, "err": "unknown trade action: " + msg.Action})
 		return
