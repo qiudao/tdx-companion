@@ -3,55 +3,41 @@
 package main
 
 import (
-	"bytes"
-	"context"
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-func runGTJAPowerShell(script string, timeoutSec int) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
-	defer cancel()
+// Persistent PowerShell + UIA worker for GTJA (jy.exe):
+// Eliminates ~2s cold-start PowerShell + Add-Type C# compilation per call,
+// and caches relative UIA coordinates per window size for sub-500ms order/cancel.
 
-	full := "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8\n" +
-		"$ErrorActionPreference='Stop'\n" + script
-	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", full)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	outStr := strings.TrimSpace(stdout.String())
-	if err != nil {
-		return nil, fmt.Errorf("gtja uia error: %v (stderr=%s stdout=%s)", err, strings.TrimSpace(stderr.String()), outStr)
-	}
-	if outStr == "" {
-		return map[string]any{"ok": true}, nil
-	}
-	// Parse last JSON line
-	lines := strings.Split(outStr, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "{") {
-			var res map[string]any
-			if jerr := json.Unmarshal([]byte(line), &res); jerr == nil {
-				return res, nil
-			}
-		}
-	}
-	return map[string]any{"ok": true, "raw": outStr}, nil
+type gtjaWorker struct {
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	ready  bool
 }
 
-const gtjaPSHeader = `
+var gtjaW = &gtjaWorker{}
+
+const gtjaWorkerScript = `
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
+
 $code = @"
 using System; using System.Threading; using System.Runtime.InteropServices;
 public class GTJAUtil {
@@ -65,22 +51,39 @@ public class GTJAUtil {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   public static void Focus(IntPtr h) {
     SetProcessDPIAware();
-    if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(150); }
+    if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(100); }
     keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
     BringWindowToTop(h); SetForegroundWindow(h);
-    Thread.Sleep(200);
+    Thread.Sleep(60);
   }
   public static void ClickAt(int x, int y) {
-    SetCursorPos(x, y); Thread.Sleep(40);
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(25); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-    Thread.Sleep(120);
+    SetCursorPos(x, y); Thread.Sleep(15);
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(15); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(45);
   }
 }
 "@
 Add-Type $code
+[GTJAUtil]::SetProcessDPIAware() | Out-Null
+
+# Coordinate cache keyed by window dimensions "WxH"
+$script:navCache = @{}
+$script:formCache = @{}
+$script:cacheDim = ""
+
+function Reset-CacheIfResized($wr) {
+  $dim = "$([int]$wr.Width)x$([int]$wr.Height)"
+  if ($script:cacheDim -ne $dim) {
+    $script:navCache = @{}
+    $script:formCache = @{}
+    $script:cacheDim = $dim
+  }
+}
+
 function Get-GTJAProc {
   Get-Process -Name jy -EA SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 }
+
 function Read-GTJASummary($root) {
   $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   $summary = [ordered]@{}
@@ -88,54 +91,479 @@ function Read-GTJASummary($root) {
   foreach ($it in $all) {
     $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
     $nm = $it.Current.Name
-    if ($ct -eq "Text" -and $nm -ne "") {
-      if ($nm -match "总资产|可用：|可用:|两融-|普通买入|普通卖出|撤单|可买|可卖") {
-        $texts += $nm
-      }
+    if ($nm -eq "") { continue }
+    if ($ct -eq "Text" -and ($nm -match "总资产|可用|持仓|资金|可买|可卖|两融|普通买入|普通卖出|委托撤单|撤单|价格|数量|代码|跌停|涨停")) {
+      $texts += $nm
     }
-    if ($ct -eq "Button" -and ($nm -eq "普通买入" -or $nm -eq "普通卖出" -or $nm -eq "撤单")) {
+    if ($ct -eq "Button" -and ($nm -match "普通买入|普通卖出|撤单|全撤")) {
       $summary["submit_button"] = $nm
     }
   }
   $summary["texts"] = $texts
   return $summary
 }
+
+function Click-GTJANav($root, $wr, $label, $fk) {
+  Reset-CacheIfResized $wr
+  if ($script:navCache.ContainsKey($label)) {
+    $rel = $script:navCache[$label]
+    [GTJAUtil]::ClickAt([int]($wr.X + $rel.rx), [int]($wr.Y + $rel.ry))
+    return $true
+  }
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TreeItem)
+  $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  foreach ($ni in $items) {
+    if ($ni.Current.Name -eq $label) {
+      $nr = $ni.Current.BoundingRectangle
+      if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
+        $rx = [int](($nr.X - $wr.X) + $nr.Width / 2)
+        $ry = [int](($nr.Y - $wr.Y) + $nr.Height / 2)
+        $script:navCache[$label] = @{rx=$rx; ry=$ry}
+        [GTJAUtil]::ClickAt([int]($wr.X + $rx), [int]($wr.Y + $ry))
+        return $true
+      }
+    }
+  }
+  if ($fk -ne "") { [System.Windows.Forms.SendKeys]::SendWait($fk) }
+  return $false
+}
+
+function Confirm-GTJADialogs($pidInt, $maxDialogs) {
+  $dialogs = @()
+  $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+  $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pidInt)
+  for ($di = 0; $di -lt $maxDialogs; $di++) {
+    $hitWin = $null
+    # Poll up to 900ms (every 60ms) for dialog to appear
+    for ($try = 0; $try -lt 15; $try++) {
+      $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+      foreach ($w in $wins) {
+        $wn = $w.Current.Name
+        if ($wn -ne "" -and $wn -ne "国泰海通交易") {
+          $hitWin = $w
+          break
+        }
+      }
+      if ($hitWin) { break }
+      Start-Sleep -Milliseconds 60
+    }
+    if (-not $hitWin) { break }
+    $wn = $hitWin.Current.Name
+    $wr = $hitWin.Current.BoundingRectangle
+    $dialogs += $wn
+    try { $hitWin.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 60
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    Start-Sleep -Milliseconds 220
+    # Handle wide progress/result summary dialog if still open
+    $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
+    if ($still -and $wr.Width -gt 450 -and $wr.Height -gt 200) {
+      [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
+      Start-Sleep -Milliseconds 150
+    }
+  }
+  return $dialogs
+}
+
+function Handle-Req($req) {
+  $op = $req.op
+  $p = Get-GTJAProc
+  if (-not $p) {
+    return @{ok=$true; online=$false; broker="gtja"; pid=0; err="gtja jy.exe not found"}
+  }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+  $wr = $root.Current.BoundingRectangle
+
+  if ($op -eq "health") {
+    $sum = Read-GTJASummary $root
+    return @{ok=$true; online=$true; broker="gtja"; pid=$p.Id; title=$p.MainWindowTitle; hwnd=[int64]$p.MainWindowHandle; summary=$sum}
+  }
+
+  if ($op -eq "nav") {
+    [GTJAUtil]::Focus($p.MainWindowHandle)
+    $clicked = Click-GTJANav $root $wr $req.label $req.fk
+    Start-Sleep -Milliseconds 180
+    $sum = Read-GTJASummary $root
+    return @{ok=$true; broker="gtja"; nav=$req.label; clicked=$clicked; summary=$sum}
+  }
+
+  if ($op -eq "order") {
+    $t0 = [DateTime]::UtcNow
+    [GTJAUtil]::Focus($p.MainWindowHandle)
+    Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
+    Start-Sleep -Milliseconds 150
+
+    Reset-CacheIfResized $wr
+    $cacheKey = $req.side
+    $fc = $null
+    if ($script:formCache.ContainsKey($cacheKey)) {
+      $fc = $script:formCache[$cacheKey]
+    }
+    if (-not $fc) {
+      $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
+      foreach ($it in $all) {
+        $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
+        $nm = $it.Current.Name
+        $r = $it.Current.BoundingRectangle
+        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+        $rx = $r.X - $wr.X
+        $ry = $r.Y - $wr.Y
+        if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
+        if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
+        if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
+        if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+      }
+      if (-not $codeEdit) { return @{ok=$false; err="gtja code Edit not found"} }
+      $cr = $codeEdit.Current.BoundingRectangle
+      $inputRX = [int](($cr.X - $wr.X) + 80)
+      $fc = @{
+        inputRX = $inputRX
+        codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
+        priceRY = if ($priceLbl) { [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
+        qtyRY   = if ($qtyLbl) { [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2) } else { 0 }
+        subRX   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2) } else { 0 }
+        subRY   = if ($submitBtn) { [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2) } else { 0 }
+      }
+      $script:formCache[$cacheKey] = $fc
+    }
+
+    $inputX = [int]($wr.X + $fc.inputRX)
+    # 1. Code
+    [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.codeRY))
+    [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.code)")
+    # Short wait for quote/price auto-load (220ms instead of 700ms)
+    Start-Sleep -Milliseconds 220
+
+    # 2. Price
+    if ($req.price -ne "" -and $fc.priceRY -gt 0) {
+      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.priceRY))
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price)")
+      Start-Sleep -Milliseconds 80
+    }
+
+    # 3. Qty
+    if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
+      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.qtyRY))
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty)")
+      Start-Sleep -Milliseconds 80
+    }
+
+    $submitted = $false
+    $dialogs = @()
+    if ($req.do_submit -eq $true -and $fc.subRX -gt 0) {
+      [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
+      $submitted = $true
+      if ($req.confirm_dialog -eq $true) {
+        $dialogs = Confirm-GTJADialogs $p.Id 3
+      }
+    }
+
+    $elapsedMs = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
+    $out = @{
+      ok         = $true
+      broker     = "gtja"
+      side       = $req.side
+      code       = $req.code
+      price      = $req.price
+      qty        = $req.qty
+      submitted  = $submitted
+      dialogs    = $dialogs
+      elapsed_ms = $elapsedMs
+    }
+    if (-not $req.fast) {
+      $out["summary"] = Read-GTJASummary $root
+    }
+    return $out
+  }
+
+  if ($op -eq "cancel") {
+    $t0 = [DateTime]::UtcNow
+    [GTJAUtil]::Focus($p.MainWindowHandle)
+    Click-GTJANav $root $wr "撤单(F3)" "{F3}" | Out-Null
+    Start-Sleep -Milliseconds 160
+
+    $btnCond = New-Object System.Windows.Automation.AndCondition(
+      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $req.btn_label))
+    )
+    $target = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    if (-not $target) { return @{ok=$false; err="cancel button $($req.btn_label) not found"} }
+    $tr = $target.Current.BoundingRectangle
+    [GTJAUtil]::ClickAt([int]($tr.X + $tr.Width / 2), [int]($tr.Y + $tr.Height / 2))
+    $dialogs = @()
+    if ($req.confirm_dialog -eq $true) {
+      $dialogs = Confirm-GTJADialogs $p.Id 3
+    }
+    $elapsedMs = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
+    return @{ok=$true; broker="gtja"; clicked=$req.btn_label; dialogs=$dialogs; elapsed_ms=$elapsedMs}
+  }
+
+  if ($op -eq "keepalive") {
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $unlockBtn = $null; $refreshBtn = $null
+    foreach ($e in $btns) {
+      $nm = $e.Current.Name
+      $r = $e.Current.BoundingRectangle
+      if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+      if ($nm -like "*解锁*" -and -not $unlockBtn) { $unlockBtn = $e }
+      if ($nm -eq "刷新" -and -not $refreshBtn) { $refreshBtn = $e }
+    }
+    if ($unlockBtn) {
+      if (-not $req.pw -or $req.pw -eq "") { return @{status="locked_no_password"} }
+      [GTJAUtil]::Focus($p.MainWindowHandle)
+      $ur = $unlockBtn.Current.BoundingRectangle
+      [GTJAUtil]::ClickAt([int]($ur.X + $ur.Width / 2), [int]($ur.Y + $ur.Height / 2))
+      Start-Sleep -Milliseconds 350
+      [System.Windows.Forms.SendKeys]::SendWait($req.pw)
+      Start-Sleep -Milliseconds 150
+      [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+      Start-Sleep -Milliseconds 650
+      $script:navCache = @{}
+      $script:formCache = @{}
+      $btns2 = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      foreach ($e in $btns2) {
+        if ($e.Current.Name -like "*解锁*") { return @{status="unlock_failed"} }
+      }
+      return @{status="unlocked_auto"}
+    }
+    if ($refreshBtn) {
+      [GTJAUtil]::Focus($p.MainWindowHandle)
+      $rr = $refreshBtn.Current.BoundingRectangle
+      [GTJAUtil]::ClickAt([int]($rr.X + $rr.Width / 2), [int]($rr.Y + $rr.Height / 2))
+      return @{status="ok_click_refresh"}
+    }
+    return @{status="no_refresh_btn"}
+  }
+
+  return @{ok=$false; err="unknown op: $op"}
+}
+
+Write-Output "__GTJA_WORKER_READY__"
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if ($line.Trim() -eq "") { continue }
+  try {
+    $req = $line | ConvertFrom-Json
+    $res = Handle-Req $req
+    $json = $res | ConvertTo-Json -Compress -Depth 6
+    Write-Output $json
+  } catch {
+    $errJson = @{ok=$false; err=$_.Exception.Message} | ConvertTo-Json -Compress
+    Write-Output $errJson
+  }
+}
 `
 
-func gtjaNavKey(tab string) (string, string, error) {
-	switch strings.ToLower(strings.TrimSpace(tab)) {
-	case "buy", "f1":
-		return "{F1}", "普通买入(F1)", nil
-	case "sell", "f2":
-		return "{F2}", "普通卖出(F2)", nil
-	case "cancel", "f3":
-		return "{F3}", "撤单(F3)", nil
-	case "holdings", "query", "f4":
-		return "{F4}", "资金股票(F4)", nil
-	default:
-		return "", "", fmt.Errorf("unsupported gtja tab %q (use buy|sell|cancel|holdings)", tab)
+func (w *gtjaWorker) ensureStartedLocked() error {
+	if w.ready && w.cmd != nil && w.cmd.Process != nil {
+		return nil
+	}
+	w.closeLocked()
+
+	cmd := exec.Command("powershell", "-NoProfile", "-NoLogo", "-Command", "-")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Send bootstrap script
+	if _, err := io.WriteString(stdin, gtjaWorkerScript+"\n"); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	rdr := bufio.NewReaderSize(stdout, 512*1024)
+	readyCh := make(chan error, 1)
+	go func() {
+		for {
+			line, err := rdr.ReadString('\n')
+			if err != nil {
+				readyCh <- err
+				return
+			}
+			if strings.Contains(line, "__GTJA_WORKER_READY__") {
+				readyCh <- nil
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-readyCh:
+		if err != nil {
+			_ = cmd.Process.Kill()
+			return fmt.Errorf("gtja worker init failed: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("gtja worker init timeout")
+	}
+
+	w.cmd = cmd
+	w.stdin = stdin
+	w.stdout = rdr
+	w.ready = true
+	return nil
+}
+
+func (w *gtjaWorker) closeLocked() {
+	w.ready = false
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+		_, _ = w.cmd.Process.Wait()
+	}
+	w.cmd = nil
+	w.stdout = nil
+}
+
+func (w *gtjaWorker) Call(payload map[string]any, timeout time.Duration) (map[string]any, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if err := w.ensureStartedLocked(); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.stdin.Write(append(raw, '\n')); err != nil {
+		w.closeLocked()
+		// Retry once after restart
+		if err2 := w.ensureStartedLocked(); err2 != nil {
+			return nil, err2
+		}
+		if _, err2 := w.stdin.Write(append(raw, '\n')); err2 != nil {
+			w.closeLocked()
+			return nil, err2
+		}
+	}
+
+	type readRes struct {
+		line string
+		err  error
+	}
+	ch := make(chan readRes, 1)
+	go func() {
+		for {
+			l, e := w.stdout.ReadString('\n')
+			if e != nil {
+				ch <- readRes{"", e}
+				return
+			}
+			l = strings.TrimSpace(l)
+			if strings.HasPrefix(l, "{") {
+				ch <- readRes{l, nil}
+				return
+			}
+		}
+	}()
+
+	select {
+	case rr := <-ch:
+		if rr.err != nil {
+			w.closeLocked()
+			return nil, fmt.Errorf("gtja worker read error: %v", rr.err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(rr.line), &parsed); err != nil {
+			return nil, fmt.Errorf("gtja worker bad json: %v (%s)", err, rr.line)
+		}
+		return parsed, nil
+	case <-time.After(timeout):
+		w.closeLocked()
+		return nil, fmt.Errorf("gtja worker timeout after %v", timeout)
 	}
 }
 
-func handleGTJAHealth(w http.ResponseWriter, r *http.Request) {
-	script := gtjaPSHeader + `
-$p = Get-GTJAProc
-if (-not $p) {
-  @{ok=$true; broker="gtja"; online=$false; pid=0} | ConvertTo-Json -Compress
-  exit 0
+// Prewarm worker at startup so first order is also instant
+func startGTJAWorkerAsync() {
+	go func() {
+		_, _ = gtjaW.Call(map[string]any{"op": "health"}, 15*time.Second)
+	}()
 }
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$sum = Read-GTJASummary $root
-@{ok=$true; broker="gtja"; online=$true; pid=$p.Id; title=$p.MainWindowTitle; hwnd=[int64]$p.MainWindowHandle; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`
-	res, err := runGTJAPowerShell(script, 12)
+
+// Memory cache for instant <5ms summary queries
+type SummaryCache struct {
+	mu          sync.RWMutex
+	GTJA        map[string]any `json:"gtja,omitempty"`
+	GTJAAt      string         `json:"gtja_updated_at,omitempty"`
+	Guosheng    map[string]any `json:"guosheng,omitempty"`
+	GuoshengAt  string         `json:"guosheng_updated_at,omitempty"`
+}
+
+var summaryCache = &SummaryCache{}
+
+func (sc *SummaryCache) SetGTJA(v map[string]any) {
+	sc.mu.Lock()
+	sc.GTJA = v
+	sc.GTJAAt = time.Now().Format(time.RFC3339)
+	sc.mu.Unlock()
+}
+
+func (sc *SummaryCache) SetGuosheng(v map[string]any) {
+	sc.mu.Lock()
+	sc.Guosheng = v
+	sc.GuoshengAt = time.Now().Format(time.RFC3339)
+	sc.mu.Unlock()
+}
+
+func (sc *SummaryCache) Snapshot() map[string]any {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	return map[string]any{
+		"ok":                  true,
+		"gtja":                sc.GTJA,
+		"gtja_updated_at":     sc.GTJAAt,
+		"guosheng":            sc.Guosheng,
+		"guosheng_updated_at": sc.GuoshengAt,
+	}
+}
+
+func handleSummary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, summaryCache.Snapshot())
+}
+
+func handleGTJAHealth(w http.ResponseWriter, r *http.Request) {
+	res, err := gtjaW.Call(map[string]any{"op": "health"}, 10*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "err": err.Error()})
 		return
 	}
 	res["version"] = agentVersion
 	res["risk"] = riskMgr.Config()
+	if online, _ := res["online"].(bool); online {
+		summaryCache.SetGTJA(res)
+	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func gtjaNavKey(tab string) (string, string, error) {
+	switch strings.ToLower(strings.TrimSpace(tab)) {
+	case "buy", "f1", "买入", "普通买入":
+		return "{F1}", "普通买入(F1)", nil
+	case "sell", "f2", "卖出", "普通卖出":
+		return "{F2}", "普通卖出(F2)", nil
+	case "cancel", "f3", "撤单":
+		return "{F3}", "撤单(F3)", nil
+	case "holdings", "funds", "f4", "持仓", "资金", "资金股票":
+		return "{F4}", "资金股票(F4)", nil
+	default:
+		return "", "", fmt.Errorf("unknown gtja tab %q (use buy|sell|cancel|holdings)", tab)
+	}
 }
 
 func handleGTJANav(w http.ResponseWriter, r *http.Request) {
@@ -148,31 +576,7 @@ func handleGTJANav(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "err": err.Error()})
 		return
 	}
-	script := gtjaPSHeader + fmt.Sprintf(`
-$p = Get-GTJAProc
-if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
-[GTJAUtil]::Focus($p.MainWindowHandle)
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$clicked = $false
-$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($ni in $navItems) {
-  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "%s") {
-    $nr = $ni.Current.BoundingRectangle
-    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
-      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
-      $clicked = $true
-      break
-    }
-  }
-}
-if (-not $clicked) {
-  [System.Windows.Forms.SendKeys]::SendWait("%s")
-}
-Start-Sleep -Milliseconds 450
-$sum = Read-GTJASummary $root
-@{ok=$true; broker="gtja"; nav="%s"; clicked=$clicked; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`, label, fk, label)
-	res, err := runGTJAPowerShell(script, 12)
+	res, err := gtjaW.Call(map[string]any{"op": "nav", "fk": fk, "label": label}, 10*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "err": err.Error()})
 		return
@@ -187,6 +591,7 @@ type gtjaOrderReq struct {
 	Qty           int     `json:"qty"`
 	Confirm       bool    `json:"confirm"`
 	ConfirmDialog bool    `json:"confirm_dialog"`
+	Fast          bool    `json:"fast"` // skip post-order UIA summary scan for minimum latency
 }
 
 func gtjaRunPrefillOrSubmit(req gtjaOrderReq, doSubmit bool) (map[string]any, error) {
@@ -217,127 +622,19 @@ func gtjaRunPrefillOrSubmit(req gtjaOrderReq, doSubmit bool) (map[string]any, er
 	if req.Qty > 0 {
 		qtyStr = strconv.Itoa(req.Qty)
 	}
-
-	script := gtjaPSHeader + fmt.Sprintf(`
-$p = Get-GTJAProc
-if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
-[GTJAUtil]::Focus($p.MainWindowHandle)
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$clicked = $false
-$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($ni in $navItems) {
-  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "%s") {
-    $nr = $ni.Current.BoundingRectangle
-    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
-      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
-      $clicked = $true
-      break
-    }
-  }
-}
-if (-not $clicked) {
-  [System.Windows.Forms.SendKeys]::SendWait("%s")
-}
-Start-Sleep -Milliseconds 500
-
-$wr = $root.Current.BoundingRectangle
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-
-$codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null; $nameLbl = $null
-foreach ($it in $all) {
-  $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-  $nm = $it.Current.Name
-  $r = $it.Current.BoundingRectangle
-  if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-  $rx = $r.X - $wr.X
-  $ry = $r.Y - $wr.Y
-  if ($ct -eq "Edit" -and $rx -ge 140 -and $rx -le 450 -and $ry -ge 80 -and $ry -le 360 -and -not $codeEdit) { $codeEdit = $it }
-  if ($ct -eq "Text" -and $nm -eq "名称" -and -not $nameLbl) { $nameLbl = $it }
-  if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
-  if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
-  if ($ct -eq "Button" -and $nm -eq "%s" -and -not $submitBtn) { $submitBtn = $it }
-}
-if (-not $codeEdit) { @{ok=$false; err="gtja code Edit not found"} | ConvertTo-Json -Compress; exit 0 }
-
-$cr = $codeEdit.Current.BoundingRectangle
-$inputX = [int]($cr.X + 80)
-
-# 1. Fill code
-[GTJAUtil]::ClickAt($inputX, [int]($cr.Y + $cr.Height / 2))
-[System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}%s")
-Start-Sleep -Milliseconds 700
-
-# 2. Fill price if provided
-if ("%s" -ne "" -and $priceLbl) {
-  $pr = $priceLbl.Current.BoundingRectangle
-  [GTJAUtil]::ClickAt($inputX, [int]($pr.Y + $pr.Height / 2))
-  [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}%s")
-  Start-Sleep -Milliseconds 300
-}
-
-# 3. Fill qty if provided
-if ("%s" -ne "" -and $qtyLbl) {
-  $qr = $qtyLbl.Current.BoundingRectangle
-  [GTJAUtil]::ClickAt($inputX, [int]($qr.Y + $qr.Height / 2))
-  [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}%s")
-  Start-Sleep -Milliseconds 250
-}
-
-# Readback form texts near input panel
-$all2 = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-$formTexts = @()
-$codeVal = ""
-foreach ($it in $all2) {
-  $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-  $nm = $it.Current.Name
-  $r = $it.Current.BoundingRectangle
-  if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-  $rx = $r.X - $wr.X
-  $ry = $r.Y - $wr.Y
-  if ($ct -eq "Edit" -and [Math]::Abs($r.Y - $cr.Y) -lt 10) {
-    $vp = $null
-    if ($it.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $codeVal = $vp.Current.Value }
-  }
-  if ($ct -eq "Text" -and $nm -ne "" -and $rx -ge 140 -and $rx -le 720 -and $ry -ge 80 -and $ry -le 560) {
-    $formTexts += $nm
-  }
-}
-
-$submitted = $false
-$dialogs = @()
-if ("%v" -eq "true" -and $submitBtn) {
-  $sr = $submitBtn.Current.BoundingRectangle
-  [GTJAUtil]::ClickAt([int]($sr.X + $sr.Width / 2), [int]($sr.Y + $sr.Height / 2))
-  Start-Sleep -Milliseconds 600
-  $submitted = $true
-  if ("%v" -eq "true") {
-    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-    $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-    for ($di = 0; $di -lt 3; $di++) {
-      $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
-      $hit = $false
-      foreach ($w in $wins) {
-        $wn = $w.Current.Name
-        if ($wn -ne "" -and $wn -ne "国泰海通交易") {
-          $hit = $true
-          $dialogs += $wn
-          try { $w.SetFocus() } catch {}
-          Start-Sleep -Milliseconds 150
-          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-          Start-Sleep -Milliseconds 700
-          break
-        }
-      }
-      if (-not $hit) { break }
-    }
-  }
-}
-
-$sum = Read-GTJASummary $root
-@{ok=$true; broker="gtja"; side="%s"; code="%s"; code_val=$codeVal; price="%s"; qty="%s"; submitted=$submitted; dialogs=$dialogs; form_texts=$formTexts; summary=$sum} | ConvertTo-Json -Compress -Depth 5
-`, navLabel, fk, btnName, code, priceStr, priceStr, qtyStr, qtyStr, doSubmit, req.ConfirmDialog, side, code, priceStr, qtyStr)
-
-	return runGTJAPowerShell(script, 18)
+	return gtjaW.Call(map[string]any{
+		"op":             "order",
+		"side":           side,
+		"fk":             fk,
+		"nav_label":      navLabel,
+		"btn_name":       btnName,
+		"code":           code,
+		"price":          priceStr,
+		"qty":            qtyStr,
+		"do_submit":      doSubmit,
+		"confirm_dialog": req.ConfirmDialog,
+		"fast":           req.Fast,
+	}, 15*time.Second)
 }
 
 func handleGTJAPrefill(w http.ResponseWriter, r *http.Request) {
@@ -440,70 +737,11 @@ func handleGTJACancel(w http.ResponseWriter, r *http.Request) {
 	case "sell":
 		btnLabel = "撤卖(])"
 	}
-	script := gtjaPSHeader + fmt.Sprintf(`
-$p = Get-GTJAProc
-if (-not $p) { @{ok=$false; err="gtja jy.exe not found"} | ConvertTo-Json -Compress; exit 0 }
-[GTJAUtil]::Focus($p.MainWindowHandle)
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$navClicked = $false
-$navItems = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($ni in $navItems) {
-  if ($ni.Current.ControlType.ProgrammaticName -eq "ControlType.TreeItem" -and $ni.Current.Name -eq "撤单(F3)") {
-    $nr = $ni.Current.BoundingRectangle
-    if ($nr.Width -gt 0 -and $nr.Height -gt 0) {
-      [GTJAUtil]::ClickAt([int]($nr.X + $nr.Width / 2), [int]($nr.Y + $nr.Height / 2))
-      $navClicked = $true
-      break
-    }
-  }
-}
-if (-not $navClicked) {
-  [System.Windows.Forms.SendKeys]::SendWait("{F3}")
-}
-Start-Sleep -Milliseconds 450
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-$target = $null
-foreach ($it in $all) {
-  $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-  if ($ct -eq "Button" -and $it.Current.Name -eq "%s") { $target = $it; break }
-}
-if (-not $target) { @{ok=$false; err="cancel button %s not found"} | ConvertTo-Json -Compress; exit 0 }
-$tr = $target.Current.BoundingRectangle
-[GTJAUtil]::ClickAt([int]($tr.X + $tr.Width / 2), [int]($tr.Y + $tr.Height / 2))
-Start-Sleep -Milliseconds 500
-$dialogs = @()
-if ("%v" -eq "true") {
-  $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-  $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-  for ($di = 0; $di -lt 3; $di++) {
-    $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
-    $hit = $false
-    foreach ($w in $wins) {
-      $wn = $w.Current.Name
-      if ($wn -ne "" -and $wn -ne "国泰海通交易") {
-        $hit = $true
-        $dialogs += $wn
-        $wr = $w.Current.BoundingRectangle
-        try { $w.SetFocus() } catch {}
-        Start-Sleep -Milliseconds 150
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-        Start-Sleep -Milliseconds 650
-        # If result dialog still open (e.g. progress summary with bottom center OK button), click it
-        $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
-        if ($still -and $wr.Width -gt 450 -and $wr.Height -gt 200) {
-          [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
-          Start-Sleep -Milliseconds 400
-        }
-        break
-      }
-    }
-    if (-not $hit) { break }
-  }
-}
-@{ok=$true; broker="gtja"; clicked="%s"; dialogs=$dialogs} | ConvertTo-Json -Compress -Depth 4
-`, btnLabel, btnLabel, req.ConfirmDialog, btnLabel)
-
-	res, err := runGTJAPowerShell(script, 15)
+	res, err := gtjaW.Call(map[string]any{
+		"op":             "cancel",
+		"btn_label":      btnLabel,
+		"confirm_dialog": req.ConfirmDialog,
+	}, 12*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "err": err.Error()})
 		return
@@ -512,8 +750,6 @@ if ("%v" -eq "true") {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// gtjaKeepalivePing keeps jy.exe active (resets 600s auto-lock timer via real click on "刷新")
-// and auto-unlocks using DPAPI-saved password if the lock banner ("解锁(U)") is detected.
 func gtjaKeepalivePing() string {
 	pw, _, _ := credStore.GetBroker("gtja")
 	escapedPW := ""
@@ -529,67 +765,23 @@ func gtjaKeepalivePing() string {
 				b.WriteRune(ch)
 			}
 		}
-		escapedPW = strings.ReplaceAll(b.String(), "'", "''")
+		escapedPW = b.String()
 	}
-
-	script := gtjaPSHeader + fmt.Sprintf(`
-$p = Get-GTJAProc
-if (-not $p) { @{status="offline"} | ConvertTo-Json -Compress; exit 0 }
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-
-# 1. Detect lock screen ("解锁(U)") and auto-unlock if password is saved
-$unlockBtn = $null
-$refreshBtn = $null
-foreach ($e in $all) {
-  $ct = $e.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
-  $nm = $e.Current.Name
-  $r = $e.Current.BoundingRectangle
-  if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-  if ($ct -eq "Button" -and $nm -like "*解锁*" -and -not $unlockBtn) { $unlockBtn = $e }
-  if ($ct -eq "Button" -and $nm -eq "刷新" -and -not $refreshBtn) { $refreshBtn = $e }
-}
-
-if ($unlockBtn) {
-  $pw = '%s'
-  if ($pw -eq '') { @{status="locked_no_password"} | ConvertTo-Json -Compress; exit 0 }
-  [GTJAUtil]::Focus($p.MainWindowHandle)
-  $ur = $unlockBtn.Current.BoundingRectangle
-  [GTJAUtil]::ClickAt([int]($ur.X + $ur.Width / 2), [int]($ur.Y + $ur.Height / 2))
-  Start-Sleep -Milliseconds 500
-  [System.Windows.Forms.SendKeys]::SendWait($pw)
-  Start-Sleep -Milliseconds 250
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Milliseconds 900
-  # Verify unlocked
-  $all2 = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  $stillLocked = $false
-  foreach ($e in $all2) {
-    if ($e.Current.ControlType.ProgrammaticName -eq "ControlType.Button" -and $e.Current.Name -like "*解锁*") { $stillLocked = $true; break }
-  }
-  if (-not $stillLocked) {
-    @{status="unlocked_auto"} | ConvertTo-Json -Compress
-  } else {
-    @{status="unlock_failed"} | ConvertTo-Json -Compress
-  }
-  exit 0
-}
-
-# 2. Real click on "刷新" button to reset Qt 600s inactivity auto-lock timer
-if ($refreshBtn) {
-  [GTJAUtil]::Focus($p.MainWindowHandle)
-  $rr = $refreshBtn.Current.BoundingRectangle
-  [GTJAUtil]::ClickAt([int]($rr.X + $rr.Width / 2), [int]($rr.Y + $rr.Height / 2))
-  @{status="ok_click_refresh"} | ConvertTo-Json -Compress
-  exit 0
-}
-@{status="no_refresh_btn"} | ConvertTo-Json -Compress
-`, escapedPW)
-	res, err := runGTJAPowerShell(script, 12)
+	res, err := gtjaW.Call(map[string]any{"op": "keepalive", "pw": escapedPW}, 10*time.Second)
 	if err != nil {
 		return "err"
 	}
 	if s, ok := res["status"].(string); ok && s != "" {
+		// Refresh memory cache asynchronously after keepalive
+		if s == "ok_click_refresh" || s == "unlocked_auto" {
+			go func() {
+				if h, err := gtjaW.Call(map[string]any{"op": "health"}, 8*time.Second); err == nil {
+					if online, _ := h["online"].(bool); online {
+						summaryCache.SetGTJA(h)
+					}
+				}
+			}()
+		}
 		return s
 	}
 	return "ok"

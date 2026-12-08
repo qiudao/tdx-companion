@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "0.9.4"
+	agentVersion = "0.9.5"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )
@@ -836,12 +836,14 @@ func main() {
 	if addr == "" {
 		addr = defaultAddr
 	}
+	startGTJAWorkerAsync()
 	startKeepaliveLoop()
 	startDailyAutoLoginLoop()
 	startHongjingRegisterLoop("trade", agentVersion, 19877)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/message", handleHongjingMessage)
 	mux.HandleFunc("/health", withAuth(handleHealth))
+	mux.HandleFunc("/summary", withAuth(handleSummary))
 	mux.HandleFunc("/keepalive", withAuth(handleKeepalive))
 	mux.HandleFunc("/probe", withAuth(handleProbe))
 	mux.HandleFunc("/dialogs", withAuth(handleDialogs))

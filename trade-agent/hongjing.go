@@ -162,6 +162,8 @@ func dispatchTradeAction(msg hjMessage) {
 	switch msg.Action {
 	case "trade.health":
 		path = "/health"
+	case "trade.summary":
+		path = "/summary"
 	case "trade.probe":
 		path = "/probe"
 		if strParam("all") == "1" || strParam("all") == "true" {

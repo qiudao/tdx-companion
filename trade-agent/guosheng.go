@@ -216,6 +216,7 @@ type gsOrderReq struct {
 }
 
 func gsDoPrefill(gw GuoshengWindow, req gsOrderReq) (map[string]any, error) {
+	t0 := time.Now()
 	side := strings.ToLower(strings.TrimSpace(req.Side))
 	if side == "" {
 		side = "buy"
@@ -239,51 +240,63 @@ func gsDoPrefill(gw GuoshengWindow, req gsOrderReq) (map[string]any, error) {
 	cr := getRect(codeCtrl.Hwnd)
 	gsClickAt((cr.Left+cr.Right)/2, (cr.Top+cr.Bottom)/2, false)
 	gsSendDigits(code)
-	time.Sleep(650 * time.Millisecond)
+
+	// Poll up to 600ms (every 40ms) until TDX populates price box (12006)
+	deadline := time.Now().Add(600 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if priceCtrl, okP := findVisibleCtrlByIDAndClass(gw.TradeDlg, 12006, "Edit"); okP {
+			if strings.TrimSpace(getWindowText(priceCtrl.Hwnd)) != "" {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
 
 	if req.Price > 0 {
 		if priceCtrl, okP := findVisibleCtrlByIDAndClass(gw.TradeDlg, 12006, "Edit"); okP {
 			setWindowText(priceCtrl.Hwnd, fmt.Sprintf("%.2f", req.Price))
-			// Trigger Tab so TDX recalculates max_buy
 			pr := getRect(priceCtrl.Hwnd)
 			gsClickAt((pr.Left+pr.Right)/2, (pr.Top+pr.Bottom)/2, false)
 			procKeybdEvent.Call(vkTab, 0, 0, 0)
 			procKeybdEvent.Call(vkTab, 0, keyeventfKeyUp, 0)
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond)
 		}
 	}
 	if req.Qty > 0 {
 		if qtyCtrl, okQ := findVisibleCtrlByIDAndClass(gw.TradeDlg, 12007, "Edit"); okQ {
 			setWindowText(qtyCtrl.Hwnd, strconv.Itoa(req.Qty))
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(40 * time.Millisecond)
 		}
 	}
 
 	readback := gsReadForm(gw)
 	return map[string]any{
-		"ok":       true,
-		"broker":   "guosheng",
-		"nav":      label,
-		"code":     code,
-		"readback": readback,
+		"ok":         true,
+		"broker":     "guosheng",
+		"nav":        label,
+		"code":       code,
+		"readback":   readback,
+		"elapsed_ms": time.Since(t0).Milliseconds(),
 	}, nil
 }
 
 func handleGSHealth(w http.ResponseWriter, r *http.Request) {
 	gw, ok := findGuoshengTradeWindow()
 	resp := map[string]any{
-		"ok":          true,
-		"broker":      "guosheng",
-		"version":     agentVersion,
-		"online":      ok,
-		"pid":         gw.PID,
-		"main_title":  gw.MainTitle,
-		"trade_hwnd":  gw.TradeDlg,
-		"risk":        riskMgr.Config(),
+		"ok":         true,
+		"broker":     "guosheng",
+		"version":    agentVersion,
+		"online":     ok,
+		"pid":        gw.PID,
+		"main_title": gw.MainTitle,
+		"trade_hwnd": gw.TradeDlg,
+		"risk":       riskMgr.Config(),
 	}
 	if ok {
 		resp["active_dialogs"] = len(findVisibleDialogs(gw.PID))
 		resp["form"] = gsReadForm(gw)
+		summaryCache.SetGuosheng(resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
