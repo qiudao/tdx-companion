@@ -512,30 +512,80 @@ if ("%v" -eq "true") {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// gtjaKeepalivePing silently invokes the sidebar "刷新" button via UIA InvokePattern (no focus stealing) to reset the 600s auto-lock timer.
+// gtjaKeepalivePing keeps jy.exe active (resets 600s auto-lock timer via real click on "刷新")
+// and auto-unlocks using DPAPI-saved password if the lock banner ("解锁(U)") is detected.
 func gtjaKeepalivePing() string {
-	script := `
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$p = Get-Process -Name jy -EA SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+	pw, _, _ := credStore.GetBroker("gtja")
+	escapedPW := ""
+	if pw != "" {
+		var b strings.Builder
+		for _, ch := range pw {
+			switch ch {
+			case '+', '^', '%', '~', '(', ')', '{', '}', '[', ']':
+				b.WriteByte('{')
+				b.WriteRune(ch)
+				b.WriteByte('}')
+			default:
+				b.WriteRune(ch)
+			}
+		}
+		escapedPW = strings.ReplaceAll(b.String(), "'", "''")
+	}
+
+	script := gtjaPSHeader + fmt.Sprintf(`
+$p = Get-GTJAProc
 if (-not $p) { @{status="offline"} | ConvertTo-Json -Compress; exit 0 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$cond = New-Object System.Windows.Automation.AndCondition(
-  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
-  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "刷新"))
-)
-$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-foreach ($b in $btns) {
-  $ip = $null
-  if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
-    $ip.Invoke()
-    @{status="ok_uia_refresh"} | ConvertTo-Json -Compress
-    exit 0
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+
+# 1. Detect lock screen ("解锁(U)") and auto-unlock if password is saved
+$unlockBtn = $null
+$refreshBtn = $null
+foreach ($e in $all) {
+  $ct = $e.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
+  $nm = $e.Current.Name
+  $r = $e.Current.BoundingRectangle
+  if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+  if ($ct -eq "Button" -and $nm -like "*解锁*" -and -not $unlockBtn) { $unlockBtn = $e }
+  if ($ct -eq "Button" -and $nm -eq "刷新" -and -not $refreshBtn) { $refreshBtn = $e }
+}
+
+if ($unlockBtn) {
+  $pw = '%s'
+  if ($pw -eq '') { @{status="locked_no_password"} | ConvertTo-Json -Compress; exit 0 }
+  [GTJAUtil]::Focus($p.MainWindowHandle)
+  $ur = $unlockBtn.Current.BoundingRectangle
+  [GTJAUtil]::ClickAt([int]($ur.X + $ur.Width / 2), [int]($ur.Y + $ur.Height / 2))
+  Start-Sleep -Milliseconds 500
+  [System.Windows.Forms.SendKeys]::SendWait($pw)
+  Start-Sleep -Milliseconds 250
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+  Start-Sleep -Milliseconds 900
+  # Verify unlocked
+  $all2 = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $stillLocked = $false
+  foreach ($e in $all2) {
+    if ($e.Current.ControlType.ProgrammaticName -eq "ControlType.Button" -and $e.Current.Name -like "*解锁*") { $stillLocked = $true; break }
   }
+  if (-not $stillLocked) {
+    @{status="unlocked_auto"} | ConvertTo-Json -Compress
+  } else {
+    @{status="unlock_failed"} | ConvertTo-Json -Compress
+  }
+  exit 0
+}
+
+# 2. Real click on "刷新" button to reset Qt 600s inactivity auto-lock timer
+if ($refreshBtn) {
+  [GTJAUtil]::Focus($p.MainWindowHandle)
+  $rr = $refreshBtn.Current.BoundingRectangle
+  [GTJAUtil]::ClickAt([int]($rr.X + $rr.Width / 2), [int]($rr.Y + $rr.Height / 2))
+  @{status="ok_click_refresh"} | ConvertTo-Json -Compress
+  exit 0
 }
 @{status="no_refresh_btn"} | ConvertTo-Json -Compress
-`
-	res, err := runGTJAPowerShell(script, 8)
+`, escapedPW)
+	res, err := runGTJAPowerShell(script, 12)
 	if err != nil {
 		return "err"
 	}

@@ -504,6 +504,70 @@ func handleGSCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "broker": "guosheng", "dialogs": dialogs})
 }
 
+func gsIsLocked(gw GuoshengWindow) (bool, WinNode, WinNode) {
+	var lblNode, okBtn WinNode
+	locked := false
+	for _, n := range enumChildNodes(gw.TradeDlg, false) {
+		if !n.Visible {
+			continue
+		}
+		if n.CtrlID == 1126 || strings.Contains(n.Text, "交易界面已锁定") {
+			locked = true
+		}
+		if n.CtrlID == 610 || strings.Contains(n.Text, "交易密码") {
+			lblNode = n
+		}
+		if n.CtrlID == 442 || strings.TrimSpace(n.Text) == "确定" {
+			okBtn = n
+		}
+	}
+	return locked, lblNode, okBtn
+}
+
+func gsUnlockIfLocked(gw GuoshengWindow) (bool, string) {
+	locked, lblNode, okBtn := gsIsLocked(gw)
+	if !locked {
+		return false, ""
+	}
+	pw, _, err := credStore.GetBroker("guosheng")
+	if err != nil || pw == "" {
+		return true, "locked_no_password"
+	}
+	focusWindow(gw.MainHwnd)
+	time.Sleep(200 * time.Millisecond)
+
+	// Click password input box right next to "交易密码:" label (id=610)
+	var pwX, pwY int32
+	if lblNode.Hwnd != 0 {
+		lr := getRect(lblNode.Hwnd)
+		pwX = lr.Right + 65
+		pwY = (lr.Top + lr.Bottom) / 2
+	} else {
+		tr := getRect(gw.TradeDlg)
+		pwX = tr.Left + (tr.Right-tr.Left)/2
+		pwY = tr.Top + int32(float64(tr.Bottom-tr.Top)*0.40)
+	}
+	gsClickAt(pwX, pwY, false)
+	time.Sleep(150 * time.Millisecond)
+	sendPasswordKeys(pw)
+	time.Sleep(250 * time.Millisecond)
+
+	if okBtn.Hwnd != 0 {
+		or := getRect(okBtn.Hwnd)
+		gsClickAt((or.Left+or.Right)/2, (or.Top+or.Bottom)/2, false)
+	} else {
+		sendEnterKey()
+	}
+	time.Sleep(800 * time.Millisecond)
+
+	stillLocked, _, _ := gsIsLocked(gw)
+	if !stillLocked {
+		riskMgr.LogAudit("gs_auto_unlock", true, nil, "")
+		return true, "unlocked_auto"
+	}
+	return true, "unlock_failed"
+}
+
 func gsKeepalivePing() string {
 	gw, ok := findGuoshengTradeWindow()
 	if !ok {
@@ -512,11 +576,33 @@ func gsKeepalivePing() string {
 	if len(findVisibleDialogs(gw.PID)) > 0 {
 		return "paused_dialog"
 	}
+	if locked, st := gsUnlockIfLocked(gw); locked {
+		return st
+	}
 	if refBtn, okR := findVisibleCtrlByIDAndClass(gw.TradeDlg, 1140, "Button"); okR {
 		clickButton(refBtn.Hwnd)
 		return "ok_btn_1140"
 	}
-	return "online_no_refresh_btn"
+	// Fallback: find any visible refresh button ("刷新" / "刷 新") in TradeDlg or MainHwnd
+	for _, rootHwnd := range []uintptr{gw.TradeDlg, gw.MainHwnd} {
+		for _, n := range enumChildNodes(rootHwnd, false) {
+			if !n.Visible {
+				continue
+			}
+			clean := strings.ReplaceAll(strings.TrimSpace(n.Text), " ", "")
+			if clean == "刷新" {
+				clickButton(n.Hwnd)
+				r := getRect(n.Hwnd)
+				if r.Right > r.Left && r.Bottom > r.Top {
+					gsClickAt((r.Left+r.Right)/2, (r.Top+r.Bottom)/2, false)
+				}
+				return fmt.Sprintf("ok_refresh_%d", n.CtrlID)
+			}
+		}
+	}
+	// Last resort: send F5 refresh to trade panel
+	_ = sendNavKey(gw.TradeDlg, "F5")
+	return "ok_f5"
 }
 
 // Keep unused syscall import check happy if needed

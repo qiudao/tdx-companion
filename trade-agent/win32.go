@@ -305,8 +305,15 @@ func focusWindow(hwnd uintptr) {
 	}
 	if min, _, _ := procIsIconic.Call(hwnd); min != 0 {
 		procShowWindow.Call(hwnd, swRestore)
+		time.Sleep(120 * time.Millisecond)
 	}
+	// Tap Alt to allow SetForegroundWindow from background process
+	const vkAlt = 0x12
+	const keyUp = 0x0002
+	_, _, _ = procLoginKeybdEvent.Call(vkAlt, 0, 0, 0)
+	_, _, _ = procLoginKeybdEvent.Call(vkAlt, 0, keyUp, 0)
 	procSetForegroundWindow.Call(hwnd)
+	time.Sleep(120 * time.Millisecond)
 }
 
 func maximizeWindow(hwnd uintptr) {
