@@ -1,0 +1,635 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"nhooyr.io/websocket"
+	"nhooyr.io/websocket/wsjson"
+)
+
+const (
+	defaultServer = "wss://hongjing2.aimusic.win/ws"
+	defaultAgent  = "k@desktop-voldii2"
+)
+
+type Message struct {
+	ID      string          `json:"id"`
+	Type    string          `json:"type"`
+	Action  string          `json:"action,omitempty"`
+	From    string          `json:"from"`
+	To      string          `json:"to,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type Quote struct {
+	Market    string // sh / sz / bj
+	Code      string // 6 digits
+	Name      string
+	Now       float64
+	PrevClose float64
+	LimitUp   float64
+	LimitDown float64
+}
+
+type Client struct {
+	server string
+	agent  string
+	name   string
+	token  string
+	conn   *websocket.Conn
+}
+
+func genID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func resolveServer() string {
+	if s := strings.TrimSpace(os.Getenv("HONGJING_SERVER")); s != "" {
+		return s
+	}
+	return defaultServer
+}
+
+func resolveAgent() string {
+	if a := strings.TrimSpace(os.Getenv("TDX_TRADE_AGENT")); a != "" {
+		return a
+	}
+	return defaultAgent
+}
+
+func resolveToken() string {
+	if t := strings.TrimSpace(os.Getenv("HONGJING_CTL_TOKEN")); t != "" {
+		return t
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if data, err := os.ReadFile(filepath.Join(home, ".config", "hongjing", "ctl.token")); err == nil {
+			return strings.TrimSpace(string(data))
+		}
+	}
+	return ""
+}
+
+func newClient(server, agent string) *Client {
+	return &Client{
+		server: server,
+		agent:  agent,
+		name:   "tdx-trade-" + genID()[:6],
+		token:  resolveToken(),
+	}
+}
+
+func (c *Client) Connect(ctx context.Context) error {
+	if c.conn != nil {
+		return nil
+	}
+	var opts *websocket.DialOptions
+	if c.token != "" {
+		opts = &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + c.token}},
+		}
+	}
+	conn, _, err := websocket.Dial(ctx, c.server, opts)
+	if err != nil {
+		return fmt.Errorf("connect %s failed: %w", c.server, err)
+	}
+	conn.SetReadLimit(16 << 20)
+
+	regPayload, _ := json.Marshal(map[string]string{
+		"role": "controller",
+		"name": c.name,
+	})
+	reg := Message{
+		ID:      genID(),
+		Type:    "request",
+		Action:  "register",
+		From:    c.name,
+		Payload: regPayload,
+	}
+	if err := wsjson.Write(ctx, conn, reg); err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("register write failed: %w", err)
+	}
+	var ack Message
+	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("register ack failed: %w", err)
+	}
+	c.conn = conn
+	return nil
+}
+
+func (c *Client) Close() {
+	if c.conn != nil {
+		_ = c.conn.CloseNow()
+		c.conn = nil
+	}
+}
+
+func (c *Client) Call(ctx context.Context, action string, payload any, timeout time.Duration) (map[string]any, error) {
+	if err := c.Connect(ctx); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	id := genID()
+	req := Message{
+		ID:      id,
+		Type:    "request",
+		Action:  action,
+		From:    c.name,
+		To:      c.agent,
+		Payload: raw,
+	}
+	if err := wsjson.Write(ctx, c.conn, req); err != nil {
+		// Reconnect once
+		c.Close()
+		if err2 := c.Connect(ctx); err2 != nil {
+			return nil, err2
+		}
+		if err2 := wsjson.Write(ctx, c.conn, req); err2 != nil {
+			c.Close()
+			return nil, err2
+		}
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		var resp Message
+		if err := wsjson.Read(rctx, c.conn, &resp); err != nil {
+			if rctx.Err() == context.DeadlineExceeded {
+				return nil, fmt.Errorf("timeout (%s) waiting for %s", timeout, action)
+			}
+			c.Close()
+			return nil, err
+		}
+		if resp.ID == id {
+			out := map[string]any{}
+			if len(resp.Payload) > 0 {
+				_ = json.Unmarshal(resp.Payload, &out)
+			}
+			return out, nil
+		}
+	}
+}
+
+// Stock resolution & real-time quote (Tencent Finance API, <150ms)
+
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func marketForCode(code string) string {
+	switch {
+	case strings.HasPrefix(code, "6"), strings.HasPrefix(code, "5"):
+		return "sh"
+	case strings.HasPrefix(code, "8"), strings.HasPrefix(code, "4"), strings.HasPrefix(code, "9"):
+		return "bj"
+	default:
+		return "sz"
+	}
+}
+
+func resolveStockCode(query string) (market, code, name string, err error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "", "", "", fmt.Errorf("stock code or name required")
+	}
+	if isSixDigits(q) {
+		return marketForCode(q), q, "", nil
+	}
+	// Query Tencent smartbox
+	u := "https://smartbox.gtimg.cn/s3/?v=2&t=gp&c=1&q=" + url.QueryEscape(q)
+	hc := &http.Client{Timeout: 5 * time.Second}
+	resp, err := hc.Get(u)
+	if err != nil {
+		return "", "", "", fmt.Errorf("lookup %q failed: %w", q, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", "", err
+	}
+	s := string(body)
+	start := strings.Index(s, `"`)
+	end := strings.LastIndex(s, `"`)
+	if start < 0 || end <= start {
+		return "", "", "", fmt.Errorf("stock %q not found", q)
+	}
+	val := s[start+1 : end]
+	// Unescape \uXXXX via JSON string unmarshal
+	var unescaped string
+	if err := json.Unmarshal([]byte(`"`+val+`"`), &unescaped); err == nil {
+		val = unescaped
+	}
+	if val == "" || val == "N" {
+		return "", "", "", fmt.Errorf("stock %q not found", q)
+	}
+
+	type cand struct{ mkt, code, name string }
+	var cands []cand
+	for _, item := range strings.Split(val, "^") {
+		parts := strings.Split(item, "~")
+		if len(parts) < 5 {
+			continue
+		}
+		mkt, cd, nm, typ := parts[0], parts[1], parts[2], parts[4]
+		if (mkt == "sh" || mkt == "sz" || mkt == "bj") && isSixDigits(cd) && strings.HasPrefix(typ, "GP-A") {
+			cands = append(cands, cand{mkt, cd, nm})
+		}
+	}
+	if len(cands) == 0 {
+		// Fallback to any sh/sz/bj 6-digit symbol
+		for _, item := range strings.Split(val, "^") {
+			parts := strings.Split(item, "~")
+			if len(parts) >= 3 && (parts[0] == "sh" || parts[0] == "sz" || parts[0] == "bj") && isSixDigits(parts[1]) {
+				cands = append(cands, cand{parts[0], parts[1], parts[2]})
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return "", "", "", fmt.Errorf("no A-share match for %q", q)
+	}
+	// Exact name match first
+	for _, c := range cands {
+		if c.name == q {
+			return c.mkt, c.code, c.name, nil
+		}
+	}
+	return cands[0].mkt, cands[0].code, cands[0].name, nil
+}
+
+func fetchQuote(query string) (*Quote, error) {
+	mkt, code, name, err := resolveStockCode(query)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: 5 * time.Second}
+	resp, err := hc.Get(fmt.Sprintf("http://qt.gtimg.cn/q=%s%s", mkt, code))
+	if err != nil {
+		return nil, fmt.Errorf("quote fetch failed: %w", err)
+	}
+	defer resp.Body.Close()
+	rawBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	s := string(rawBytes)
+	parts := strings.Split(s, "~")
+	if len(parts) < 49 {
+		return nil, fmt.Errorf("unexpected quote payload for %s%s", mkt, code)
+	}
+	parseF := func(idx int) float64 {
+		v, _ := strconv.ParseFloat(strings.TrimSpace(parts[idx]), 64)
+		return v
+	}
+	if name == "" {
+		name = code
+	}
+	return &Quote{
+		Market:    mkt,
+		Code:      code,
+		Name:      name,
+		Now:       parseF(3),
+		PrevClose: parseF(4),
+		LimitUp:   parseF(47),
+		LimitDown: parseF(48),
+	}, nil
+}
+
+func parsePriceArg(arg string, q *Quote) (float64, string, error) {
+	a := strings.ToLower(strings.TrimSpace(arg))
+	switch a {
+	case "跌停", "跌停价", "dt", "down", "limit_down", "limitdown":
+		if q.LimitDown <= 0 {
+			return 0, "", fmt.Errorf("invalid limit_down price from quote")
+		}
+		return q.LimitDown, "跌停价", nil
+	case "涨停", "涨停价", "zt", "up", "limit_up", "limitup":
+		if q.LimitUp <= 0 {
+			return 0, "", fmt.Errorf("invalid limit_up price from quote")
+		}
+		return q.LimitUp, "涨停价", nil
+	case "现价", "市价", "now", "last", "xj":
+		if q.Now <= 0 {
+			return 0, "", fmt.Errorf("invalid current price from quote")
+		}
+		return q.Now, "现价", nil
+	default:
+		v, err := strconv.ParseFloat(a, 64)
+		if err != nil || v <= 0 {
+			return 0, "", fmt.Errorf("invalid price %q (use 跌停|涨停|现价 or number)", arg)
+		}
+		return v, "限价", nil
+	}
+}
+
+func parseBrokers(b string) ([]string, error) {
+	switch strings.ToLower(strings.TrimSpace(b)) {
+	case "", "both", "all", "双", "全部":
+		return []string{"gtja", "guosheng"}, nil
+	case "gtja", "guotai", "国泰", "富易":
+		return []string{"gtja"}, nil
+	case "gs", "guosheng", "国盛", "国盛睿":
+		return []string{"guosheng"}, nil
+	default:
+		return nil, fmt.Errorf("unknown broker %q (use both|gtja|gs)", b)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`tdx-trade — 本机极速远程下单客户端 (默认直连 vold)
+
+用法:
+  tdx-trade buy  <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b both|gtja|gs] [--prefill] [--dry]
+  tdx-trade sell <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b both|gtja|gs] [--prefill] [--dry]
+  tdx-trade cancel [-b both|gtja|gs] [-s all|buy|sell]
+  tdx-trade funds                              查看两家账户实时资金/状态
+  tdx-trade login                              一键自动登录两家券商
+  tdx-trade quote <股票名|代码>                 快速查现价/涨停/跌停
+  tdx-trade                                    进入交互式极速长连接模式 (免握手)
+
+示例:
+  tdx-trade buy 中国银行 跌停 100
+  tdx-trade buy 常山北明 21.35 100 -b gtja
+  tdx-trade sell 000158 涨停 200 --prefill
+  tdx-trade cancel`)
+}
+
+func runCommand(ctx context.Context, c *Client, args []string) error {
+	if len(args) == 0 {
+		printUsage()
+		return nil
+	}
+	cmd := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+
+	switch cmd {
+	case "help", "-h", "--help":
+		printUsage()
+		return nil
+
+	case "quote", "q":
+		if len(rest) < 1 {
+			return fmt.Errorf("usage: quote <股票名|代码>")
+		}
+		t0 := time.Now()
+		q, err := fetchQuote(rest[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s (%s%s)  现价: %.2f  昨收: %.2f  涨停: %.2f  跌停: %.2f  (%dms)\n",
+			q.Name, q.Market, q.Code, q.Now, q.PrevClose, q.LimitUp, q.LimitDown, time.Since(t0).Milliseconds())
+		return nil
+
+	case "buy", "b", "买入", "sell", "s", "卖出":
+		side := "buy"
+		sideCN := "买入"
+		if cmd == "sell" || cmd == "s" || cmd == "卖出" {
+			side = "sell"
+			sideCN = "卖出"
+		}
+		brokerFlag := "both"
+		dry := false
+		prefillOnly := false
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "-b" || a == "--broker":
+				if i+1 < len(rest) {
+					brokerFlag = rest[i+1]
+					i++
+				}
+			case strings.HasPrefix(a, "-b="):
+				brokerFlag = strings.TrimPrefix(a, "-b=")
+			case strings.HasPrefix(a, "--broker="):
+				brokerFlag = strings.TrimPrefix(a, "--broker=")
+			case a == "--gtja":
+				brokerFlag = "gtja"
+			case a == "--gs":
+				brokerFlag = "gs"
+			case a == "--both":
+				brokerFlag = "both"
+			case a == "--dry":
+				dry = true
+			case a == "--prefill":
+				prefillOnly = true
+			default:
+				pos = append(pos, a)
+			}
+		}
+		if len(pos) < 3 {
+			return fmt.Errorf("usage: %s <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b both|gtja|gs]", side)
+		}
+		brokers, err := parseBrokers(brokerFlag)
+		if err != nil {
+			return err
+		}
+		qty, err := strconv.Atoi(strings.TrimSuffix(pos[2], "股"))
+		if err != nil || qty <= 0 || qty%100 != 0 {
+			return fmt.Errorf("invalid qty %q (must be positive multiple of 100)", pos[2])
+		}
+
+		t0 := time.Now()
+		q, err := fetchQuote(pos[0])
+		if err != nil {
+			return err
+		}
+		price, priceTag, err := parsePriceArg(pos[1], q)
+		if err != nil {
+			return err
+		}
+		modeTag := "实盘提交"
+		if dry {
+			modeTag = "DRY-RUN"
+		} else if prefillOnly {
+			modeTag = "仅填单(不提交)"
+		}
+		fmt.Printf("[%s] %s %s(%s) | %s %.2f × %d股 = %.2f元 | 账户: %v  (查价 %dms)\n",
+			modeTag, sideCN, q.Name, q.Code, priceTag, price, qty, price*float64(qty), brokers, time.Since(t0).Milliseconds())
+		if dry {
+			return nil
+		}
+
+		for _, b := range brokers {
+			tb := time.Now()
+			var action string
+			payload := map[string]any{
+				"side":           side,
+				"code":           q.Code,
+				"price":          price,
+				"qty":            qty,
+				"confirm":        !prefillOnly,
+				"confirm_dialog": !prefillOnly,
+				"fast":           true,
+			}
+			if b == "gtja" {
+				if prefillOnly {
+					action = "trade.gtja.prefill"
+				} else {
+					action = "trade.gtja.submit"
+				}
+			} else {
+				if prefillOnly {
+					action = "trade.gs.prefill"
+				} else {
+					action = "trade.gs.submit"
+				}
+			}
+			res, err := c.Call(ctx, action, payload, 25*time.Second)
+			if err != nil {
+				fmt.Printf("  [%s] ERROR (%dms): %v\n", b, time.Since(tb).Milliseconds(), err)
+				continue
+			}
+			okVal, _ := res["ok"].(bool)
+			if !okVal {
+				fmt.Printf("  [%s] FAIL  (%dms): %v\n", b, time.Since(tb).Milliseconds(), res["err"])
+			} else {
+				fmt.Printf("  [%s] OK    (%dms): submitted=%v dialogs=%v\n",
+					b, time.Since(tb).Milliseconds(), !prefillOnly, res["dialogs"])
+			}
+		}
+		fmt.Printf("总耗时: %dms\n", time.Since(t0).Milliseconds())
+		return nil
+
+	case "cancel", "c", "撤单":
+		brokerFlag := "both"
+		scope := "all"
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch a {
+			case "-b", "--broker":
+				if i+1 < len(rest) {
+					brokerFlag = rest[i+1]
+					i++
+				}
+			case "-s", "--scope":
+				if i+1 < len(rest) {
+					scope = rest[i+1]
+					i++
+				}
+			case "--gtja":
+				brokerFlag = "gtja"
+			case "--gs":
+				brokerFlag = "gs"
+			}
+		}
+		brokers, err := parseBrokers(brokerFlag)
+		if err != nil {
+			return err
+		}
+		t0 := time.Now()
+		for _, b := range brokers {
+			tb := time.Now()
+			action := "trade.gtja.cancel"
+			if b == "guosheng" {
+				action = "trade.gs.cancel"
+			}
+			res, err := c.Call(ctx, action, map[string]any{
+				"scope":          scope,
+				"confirm":        true,
+				"confirm_dialog": true,
+			}, 20*time.Second)
+			if err != nil {
+				fmt.Printf("  [%s] CANCEL ERROR (%dms): %v\n", b, time.Since(tb).Milliseconds(), err)
+				continue
+			}
+			fmt.Printf("  [%s] CANCEL ok=%v (%dms) dialogs=%v err=%v\n",
+				b, res["ok"], time.Since(tb).Milliseconds(), res["dialogs"], res["err"])
+		}
+		fmt.Printf("总耗时: %dms\n", time.Since(t0).Milliseconds())
+		return nil
+
+	case "funds", "status", "f", "资金":
+		t0 := time.Now()
+		sum, err := c.Call(ctx, "trade.summary", map[string]any{}, 8*time.Second)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(sum, "", "  ")
+		fmt.Printf("%s\n(%dms)\n", string(raw), time.Since(t0).Milliseconds())
+		return nil
+
+	case "login", "l", "登录":
+		t0 := time.Now()
+		res, err := c.Call(ctx, "trade.auth.login_all", map[string]any{}, 50*time.Second)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Printf("%s\n(%dms)\n", string(raw), time.Since(t0).Milliseconds())
+		return nil
+
+	default:
+		return fmt.Errorf("unknown command %q (run 'tdx-trade help')", cmd)
+	}
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	c := newClient(resolveServer(), resolveAgent())
+	defer c.Close()
+
+	if len(os.Args) > 1 {
+		if err := runCommand(ctx, c, os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Interactive persistent-WSS REPL mode
+	fmt.Printf("tdx-trade 极速长连接模式 -> %s (agent: %s)\n", c.server, c.agent)
+	if err := c.Connect(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "connect error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("已连接。输入例如: buy 中国银行 跌停 100 | sell 常山北明 涨停 100 | cancel | funds | quote 中国银行 | exit")
+	sc := bufio.NewScanner(os.Stdin)
+	for {
+		fmt.Print("trade> ")
+		if !sc.Scan() {
+			break
+		}
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if line == "exit" || line == "quit" || line == "q" {
+			break
+		}
+		fields := strings.Fields(line)
+		if err := runCommand(ctx, c, fields); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		}
+	}
+}

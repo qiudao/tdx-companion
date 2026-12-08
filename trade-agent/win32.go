@@ -215,6 +215,21 @@ func inspectNode(hwnd uintptr) WinNode {
 	}
 }
 
+func findAllTopWindows(includeHidden bool) []WinNode {
+	var res []WinNode
+	var hwnd uintptr
+	for {
+		hwnd, _, _ = procFindWindowExW.Call(0, hwnd, 0, 0)
+		if hwnd == 0 {
+			break
+		}
+		if includeHidden || isVisible(hwnd) {
+			res = append(res, inspectNode(hwnd))
+		}
+	}
+	return res
+}
+
 func findTopWindowsByPID(targetPID uint32, includeHidden bool) []WinNode {
 	var res []WinNode
 	if targetPID == 0 {

@@ -485,7 +485,7 @@ func loginGuosheng(overridePassword string) map[string]any {
 	}
 
 	findGSLoginWin := func() (WinNode, bool) {
-		for _, w := range findTopWindowsByPID(0, false) {
+		for _, w := range findAllTopWindows(false) {
 			if strings.Contains(w.Text, "国盛睿") && w.Class == "#32770" {
 				return w, true
 			}
@@ -538,7 +538,7 @@ func loginGuosheng(overridePassword string) map[string]any {
 	deadline := time.Now().Add(22 * time.Second)
 	for time.Now().Before(deadline) {
 		// Dismiss announcement dialog if popped up (e.g. "消息标题:国盛证券股份有限公司")
-		for _, t := range findTopWindowsByPID(0, false) {
+		for _, t := range findAllTopWindows(false) {
 			if t.Class == "#32770" && (strings.Contains(t.Text, "消息标题") || strings.Contains(t.Text, "国盛证券")) {
 				focusWindow(t.Hwnd)
 				time.Sleep(120 * time.Millisecond)
