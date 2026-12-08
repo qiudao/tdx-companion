@@ -36,13 +36,95 @@ type Message struct {
 }
 
 type Quote struct {
-	Market    string // sh / sz / bj
-	Code      string // 6 digits
-	Name      string
-	Now       float64
-	PrevClose float64
-	LimitUp   float64
-	LimitDown float64
+	Market    string  `json:"market"`
+	Code      string  `json:"code"`
+	Name      string  `json:"name"`
+	Now       float64 `json:"now"`
+	PrevClose float64 `json:"prev_close"`
+	LimitUp   float64 `json:"limit_up"`
+	LimitDown float64 `json:"limit_down"`
+}
+
+// Daily local cache for stock name -> code & fixed daily limit_up/limit_down (<1ms hit)
+type dailyQuoteCache struct {
+	Date     string            `json:"date"`
+	ByCode   map[string]*Quote `json:"by_code"`
+	NameCode map[string]string `json:"name_code"`
+}
+
+func cacheFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Join(home, ".cache", "tdx-trade")
+	_ = os.MkdirAll(dir, 0755)
+	return filepath.Join(dir, "quotes_"+time.Now().Format("20060102")+".json")
+}
+
+func loadDailyCache() *dailyQuoteCache {
+	c := &dailyQuoteCache{
+		Date:     time.Now().Format("20060102"),
+		ByCode:   map[string]*Quote{},
+		NameCode: map[string]string{},
+	}
+	p := cacheFilePath()
+	if p == "" {
+		return c
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return c
+	}
+	var parsed dailyQuoteCache
+	if json.Unmarshal(raw, &parsed) == nil && parsed.Date == c.Date {
+		if parsed.ByCode == nil {
+			parsed.ByCode = map[string]*Quote{}
+		}
+		if parsed.NameCode == nil {
+			parsed.NameCode = map[string]string{}
+		}
+		return &parsed
+	}
+	return c
+}
+
+func saveDailyCache(c *dailyQuoteCache) {
+	p := cacheFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := json.Marshal(c)
+	if err == nil {
+		_ = os.WriteFile(p, raw, 0644)
+	}
+}
+
+var qCache = loadDailyCache()
+
+func lookupCachedQuote(query string) *Quote {
+	q := strings.TrimSpace(query)
+	if isSixDigits(q) {
+		return qCache.ByCode[q]
+	}
+	if code, ok := qCache.NameCode[q]; ok {
+		return qCache.ByCode[code]
+	}
+	return nil
+}
+
+func storeCachedQuote(query string, quote *Quote) {
+	if quote == nil || quote.Code == "" {
+		return
+	}
+	qCache.ByCode[quote.Code] = quote
+	if quote.Name != "" {
+		qCache.NameCode[quote.Name] = quote.Code
+	}
+	if q := strings.TrimSpace(query); q != "" && !isSixDigits(q) {
+		qCache.NameCode[q] = quote.Code
+	}
+	saveDailyCache(qCache)
 }
 
 type Client struct {
@@ -312,7 +394,7 @@ func fetchQuote(query string) (*Quote, error) {
 	if name == "" {
 		name = code
 	}
-	return &Quote{
+	q := &Quote{
 		Market:    mkt,
 		Code:      code,
 		Name:      name,
@@ -320,7 +402,21 @@ func fetchQuote(query string) (*Quote, error) {
 		PrevClose: parseF(4),
 		LimitUp:   parseF(47),
 		LimitDown: parseF(48),
-	}, nil
+	}
+	storeCachedQuote(query, q)
+	return q, nil
+}
+
+func getQuoteForOrder(query, priceArg string) (*Quote, bool, error) {
+	a := strings.ToLower(strings.TrimSpace(priceArg))
+	needLiveNow := (a == "现价" || a == "市价" || a == "now" || a == "last" || a == "xj")
+	if !needLiveNow {
+		if cq := lookupCachedQuote(query); cq != nil && cq.LimitUp > 0 && cq.LimitDown > 0 {
+			return cq, true, nil
+		}
+	}
+	q, err := fetchQuote(query)
+	return q, false, err
 }
 
 func parsePriceArg(arg string, q *Quote) (float64, string, error) {
@@ -418,6 +514,7 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 		brokerFlag := "both"
 		dry := false
 		prefillOnly := false
+		noDialog := false
 		var pos []string
 		for i := 0; i < len(rest); i++ {
 			a := rest[i]
@@ -441,6 +538,8 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 				dry = true
 			case a == "--prefill":
 				prefillOnly = true
+			case a == "--no-dialog" || a == "--fast":
+				noDialog = true
 			default:
 				pos = append(pos, a)
 			}
@@ -458,7 +557,7 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 		}
 
 		t0 := time.Now()
-		q, err := fetchQuote(pos[0])
+		q, fromCache, err := getQuoteForOrder(pos[0], pos[1])
 		if err != nil {
 			return err
 		}
@@ -472,8 +571,12 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 		} else if prefillOnly {
 			modeTag = "仅填单(不提交)"
 		}
-		fmt.Printf("[%s] %s %s(%s) | %s %.2f × %d股 = %.2f元 | 账户: %v  (查价 %dms)\n",
-			modeTag, sideCN, q.Name, q.Code, priceTag, price, qty, price*float64(qty), brokers, time.Since(t0).Milliseconds())
+		cacheTag := fmt.Sprintf("查价 %dms", time.Since(t0).Milliseconds())
+		if fromCache {
+			cacheTag = "缓存命中 0ms"
+		}
+		fmt.Printf("[%s] %s %s(%s) | %s %.2f × %d股 = %.2f元 | 账户: %v  (%s)\n",
+			modeTag, sideCN, q.Name, q.Code, priceTag, price, qty, price*float64(qty), brokers, cacheTag)
 		if dry {
 			return nil
 		}
@@ -487,7 +590,7 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 				"price":          price,
 				"qty":            qty,
 				"confirm":        !prefillOnly,
-				"confirm_dialog": !prefillOnly,
+				"confirm_dialog": !prefillOnly && !noDialog,
 				"fast":           true,
 			}
 			if b == "gtja" {

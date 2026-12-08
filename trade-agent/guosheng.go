@@ -373,12 +373,23 @@ func handleGSSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clickButton(btn.Hwnd)
-	time.Sleep(450 * time.Millisecond)
 
 	var dialogs []any
 	var contractNo string
 	for i := 0; i < 2; i++ {
-		dlgs := findVisibleDialogs(gw.PID)
+		var dlgs []WinNode
+		waitMax := 360 * time.Millisecond
+		if i > 0 {
+			waitMax = 280 * time.Millisecond
+		}
+		dlDeadline := time.Now().Add(waitMax)
+		for time.Now().Before(dlDeadline) {
+			dlgs = findVisibleDialogs(gw.PID)
+			if len(dlgs) > 0 {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
 		if len(dlgs) == 0 {
 			break
 		}
@@ -388,7 +399,7 @@ func handleGSSubmit(w http.ResponseWriter, r *http.Request) {
 			if cn := extractContractNo(snap.Texts); cn != "" {
 				contractNo = cn
 			}
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
 		} else {
 			snap, _ := inspectDialog(dlgs[0])
 			dialogs = append(dialogs, map[string]any{"dialog": snap, "action": "left_open"})
@@ -495,18 +506,29 @@ func handleGSCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clickButton(cancelBtn.Hwnd)
-	time.Sleep(450 * time.Millisecond)
 
 	var dialogs []any
 	for i := 0; i < 2; i++ {
-		dlgs := findVisibleDialogs(gw.PID)
+		var dlgs []WinNode
+		waitMax := 360 * time.Millisecond
+		if i > 0 {
+			waitMax = 280 * time.Millisecond
+		}
+		dlDeadline := time.Now().Add(waitMax)
+		for time.Now().Before(dlDeadline) {
+			dlgs = findVisibleDialogs(gw.PID)
+			if len(dlgs) > 0 {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
 		if len(dlgs) == 0 {
 			break
 		}
 		if req.ConfirmDialog {
 			snap, act := dismissDialog(dlgs[0], true)
 			dialogs = append(dialogs, map[string]any{"dialog": snap, "action": act})
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
 		} else {
 			snap, _ := inspectDialog(dlgs[0])
 			dialogs = append(dialogs, map[string]any{"dialog": snap, "action": "left_open"})

@@ -136,32 +136,31 @@ function Confirm-GTJADialogs($pidInt, $maxDialogs) {
   $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pidInt)
   for ($di = 0; $di -lt $maxDialogs; $di++) {
     $hitWin = $null
-    # Poll up to 900ms (every 60ms) for dialog to appear
-    for ($try = 0; $try -lt 15; $try++) {
+    $maxTries = if ($di -eq 0) { 10 } else { 6 }
+    for ($try = 0; $try -lt $maxTries; $try++) {
       $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
       foreach ($w in $wins) {
         $wn = $w.Current.Name
-        if ($wn -ne "" -and $wn -ne "国泰海通交易") {
+        if ($wn -match "委托|撤单|提示|确认") {
           $hitWin = $w
           break
         }
       }
       if ($hitWin) { break }
-      Start-Sleep -Milliseconds 60
+      Start-Sleep -Milliseconds 40
     }
     if (-not $hitWin) { break }
     $wn = $hitWin.Current.Name
     $wr = $hitWin.Current.BoundingRectangle
     $dialogs += $wn
     try { $hitWin.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 60
+    Start-Sleep -Milliseconds 40
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Start-Sleep -Milliseconds 220
-    # Handle wide progress/result summary dialog if still open
+    Start-Sleep -Milliseconds 140
     $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
     if ($still -and $wr.Width -gt 450 -and $wr.Height -gt 200) {
       [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
-      Start-Sleep -Milliseconds 150
+      Start-Sleep -Milliseconds 100
     }
   }
   return $dialogs
