@@ -33,6 +33,7 @@ private slots:
     void onLimitUpSnapshotReady(const LimitUpSnapshot &snap);
     void onToggleLimitUpMode(bool checked);
     void onRefreshPeers();
+    void onRefreshAllWatchlist();
     void onForceSyncCache();
     void onToggleAlwaysOnTop(bool checked);
     void onToggleFrameless(bool checked);
@@ -82,6 +83,7 @@ private:
     FloatingMenuButton *m_floatBtn = nullptr;
     MacForegroundWatcher *m_fgWatcher = nullptr;
     QTimer *m_autoTimer = nullptr;
+    QTimer *m_watchlistQuoteTimer = nullptr;
     QTimer *m_limitUpTimer = nullptr;
 
     QString m_activeStockKey;

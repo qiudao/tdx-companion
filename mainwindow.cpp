@@ -17,11 +17,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QDate>
+#include <QTime>
 #include <algorithm>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_bridge(new TdxBridge(this)), m_hotNam(new QNetworkAccessManager(this)),
-      m_autoTimer(new QTimer(this)), m_limitUpTimer(new QTimer(this)) {
+      m_autoTimer(new QTimer(this)), m_watchlistQuoteTimer(new QTimer(this)), m_limitUpTimer(new QTimer(this)) {
     setWindowTitle("通达信同类自选");
     setupUi();
     applyTdxClassicTheme();
@@ -47,6 +49,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_autoTimer->setInterval(3000);
     connect(m_autoTimer, &QTimer::timeout, this, &MainWindow::onRefreshPeers);
     m_autoTimer->start();
+
+    // Background full-watchlist live quote refresh (keeps all ~140 watchlist stocks & deviations live)
+    m_watchlistQuoteTimer->setInterval(5000);
+    connect(m_watchlistQuoteTimer, &QTimer::timeout, this, &MainWindow::onRefreshAllWatchlist);
+    m_watchlistQuoteTimer->start();
 
     m_limitUpTimer->setInterval(15000);
     connect(m_limitUpTimer, &QTimer::timeout, this, [this]() {
@@ -135,6 +142,7 @@ MainWindow::MainWindow(QWidget *parent)
                 m_hud->setAgentVmIp(m_bridge->vmIp());
                 m_hud->prewarmWatchlist(m_bridge->watchlistKeys());
             }
+            onRefreshAllWatchlist();
             m_statusLbl->setText(QString("就绪 · 自选%1只 · ⌘B切无框").arg(m_bridge->watchlistCount()));
         } else {
             m_statusLbl->setText("错误: " + err);
@@ -658,6 +666,21 @@ void MainWindow::displayCategory(const QString &category) {
     m_bridge->fetchQuotes(peers, m_quoteReqToken);
 }
 
+static constexpr int kWatchlistBatchToken = -999;
+
+void MainWindow::onRefreshAllWatchlist() {
+    const QStringList keys = m_bridge->watchlistKeys();
+    if (keys.isEmpty()) return;
+    const QTime now = QTime::currentTime();
+    const int hm = now.hour() * 100 + now.minute();
+    const bool trading = (QDate::currentDate().dayOfWeek() <= 5) && ((hm >= 914 && hm <= 1132) || (hm >= 1259 && hm <= 1505));
+    const int targetMs = trading ? 5000 : 60000;
+    if (m_watchlistQuoteTimer->interval() != targetMs) {
+        m_watchlistQuoteTimer->setInterval(targetMs);
+    }
+    m_bridge->fetchQuotes(keys, kWatchlistBatchToken);
+}
+
 void MainWindow::onRefreshPeers() {
     if (m_limitUpMode || m_hotFallbackActive) {
         if (!m_activeStockKey.isEmpty()) {
@@ -674,6 +697,22 @@ void MainWindow::onRefreshPeers() {
 }
 
 void MainWindow::onQuotesBatchReady(int requestToken, const QMap<QString, PeerQuote> &quotes) {
+    if (requestToken == kWatchlistBatchToken) {
+        if (m_hud) {
+            m_hud->updateLiveQuotes(quotes);
+        }
+        if (!m_limitUpMode && !m_hotFallbackActive) {
+            bool peerChanged = false;
+            for (auto it = quotes.begin(); it != quotes.end(); ++it) {
+                if (m_peerQuotes.contains(it.key())) {
+                    m_peerQuotes[it.key()] = it.value();
+                    peerChanged = true;
+                }
+            }
+            if (peerChanged) rebuildPeerTable();
+        }
+        return;
+    }
     if (requestToken != m_quoteReqToken) return;
     if (m_hud) {
         m_hud->updateLiveQuotes(quotes);
