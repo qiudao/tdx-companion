@@ -131,7 +131,10 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         }
         if (m_bridge->startWatcher(err)) {
-            if (m_hud) m_hud->setAgentVmIp(m_bridge->vmIp());
+            if (m_hud) {
+                m_hud->setAgentVmIp(m_bridge->vmIp());
+                m_hud->prewarmWatchlist(m_bridge->watchlistKeys());
+            }
             m_statusLbl->setText(QString("就绪 · 自选%1只 · ⌘B切无框").arg(m_bridge->watchlistCount()));
         } else {
             m_statusLbl->setText("错误: " + err);
@@ -568,6 +571,7 @@ void MainWindow::onForceSyncCache() {
     QString err;
     if (m_bridge->loadWatchlistCategories(true, err)) {
         m_statusLbl->setText(QString("已同步自选 %1 只").arg(m_bridge->watchlistCount()));
+        if (m_hud) m_hud->prewarmWatchlist(m_bridge->watchlistKeys());
         if (!m_activeStockKey.isEmpty()) displayCategory(m_bridge->categoryForStock(m_activeStockKey));
     } else {
         m_statusLbl->setText("错误: " + err);

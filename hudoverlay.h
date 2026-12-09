@@ -107,6 +107,7 @@ public:
     StockCycleInfo queryStockCycle(const QString &stockKey) const;
 
     void requestDeviations(const QStringList &stockKeys);
+    void prewarmWatchlist(const QStringList &stockKeys);
     void updateLiveQuotes(const QMap<QString, PeerQuote> &quotes);
     DeviationInfo cachedDeviation(const QString &stockKey) const;
 
@@ -129,8 +130,9 @@ private:
     void fetchIndexBarsIfNeeded();
     void fetchLiveIndexQuotes();
     void fetchStockBarsForDeviation(const QString &stockKey);
-    void fetchEastmoneyBarsForKey(const QString &key, bool isIndex);
-    void backfillStaleCachedStocks();
+    void fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool fromPrewarm = false);
+    void fetchTdxFallbackBarsForKey(const QString &key, bool isIndex);
+    void pumpPrewarmQueue();
     void recomputePendingStocks();
     void recomputeCachedStocks(const QStringList &keys);
     DeviationInfo computeDeviation(const QString &stockKey, const QVector<DailyBarLite> &stkBars) const;
@@ -155,7 +157,8 @@ private:
     QSet<QString> m_inFlight;
     QSet<QString> m_emBackfillInFlight;
     QSet<QString> m_pendingCompute;
-    int m_prevTradeDate = 0; // latest completed trading date from Eastmoney index bars
+    QStringList m_prewarmQueue;
+    int m_prewarmActive = 0;
     bool m_liveIndexInFlight = false;
     qint64 m_lastLiveIndexMs = 0;
 

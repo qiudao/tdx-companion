@@ -210,32 +210,43 @@ QString HudOverlay::toEastmoneySecid(const QString &key) {
     return "0." + code; // 深市(0) & 北交所(2) 在东财均为 0.
 }
 
-void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
+void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool fromPrewarm) {
     const QString sym = toTencentSymbol(key);
-    if (sym.isEmpty() || m_emBackfillInFlight.contains(key)) return;
+    if (sym.isEmpty() || m_emBackfillInFlight.contains(key)) {
+        if (fromPrewarm) {
+            m_prewarmActive = qMax(0, m_prewarmActive - 1);
+            pumpPrewarmQueue();
+        }
+        return;
+    }
     m_emBackfillInFlight.insert(key);
 
-    // Use Tencent raw daily kline API (fqkline returns HTTP 501; kline/kline is fast & accurate for deviation)
+    // Single authoritative source: Tencent raw unadjusted daily kline (same vendor as qt.gtimg.cn live quotes)
     const QString urlStr = QString(
         "https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=%1,day,,,45").arg(sym);
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(6000);
     req.setRawHeader("User-Agent", "Mozilla/5.0");
     QNetworkReply *reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex, fromPrewarm]() {
         m_emBackfillInFlight.remove(key);
+        if (fromPrewarm) {
+            m_prewarmActive = qMax(0, m_prewarmActive - 1);
+            pumpPrewarmQueue();
+        }
         const QByteArray raw = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
-        if (!ok || raw.isEmpty()) return;
+        if (!ok || raw.isEmpty()) {
+            fetchTdxFallbackBarsForKey(key, isIndex);
+            return;
+        }
 
         const QJsonObject symObj = QJsonDocument::fromJson(raw).object().value("data").toObject().value(sym).toObject();
         QJsonArray klines = symObj.value("day").toArray();
         if (klines.isEmpty()) klines = symObj.value("qfqday").toArray();
         QVector<DailyBarLite> bars;
         bars.reserve(klines.size());
-        const int todayInt = QDate::currentDate().toString("yyyyMMdd").toInt();
-        int latestHist = 0;
 
         for (const QJsonValue &v : klines) {
             const QJsonArray row = v.toArray();
@@ -244,17 +255,15 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
             const double cl = row[2].toString().toDouble();
             if (dt > 0 && cl > 0) {
                 bars.append({dt, cl});
-                if (dt < todayInt && dt > latestHist) latestHist = dt;
             }
         }
-        if (bars.isEmpty()) return;
+        if (bars.isEmpty()) {
+            fetchTdxFallbackBarsForKey(key, isIndex);
+            return;
+        }
 
         if (isIndex) {
             m_indexBars[key] = bars;
-            if (latestHist > m_prevTradeDate) {
-                m_prevTradeDate = latestHist;
-                backfillStaleCachedStocks();
-            }
             recomputePendingStocks();
             if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
                 recomputeCachedStocks({m_snap.stockKey});
@@ -276,27 +285,81 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex) {
     });
 }
 
-void HudOverlay::backfillStaleCachedStocks() {
-    if (m_prevTradeDate <= 0) return;
-    for (auto it = m_stockBarsCache.begin(); it != m_stockBarsCache.end(); ++it) {
-        const auto &bars = it.value();
-        if (bars.isEmpty() || bars.last().date < m_prevTradeDate) {
-            fetchEastmoneyBarsForKey(it.key(), false);
+void HudOverlay::fetchTdxFallbackBarsForKey(const QString &key, bool isIndex) {
+    if (m_agentBaseUrl.isEmpty() || key.size() != 7 || m_inFlight.contains(key)) return;
+    m_inFlight.insert(key);
+
+    QUrl url(QString("%1/data/bars?key=%2&period=day&limit=45").arg(m_agentBaseUrl, key));
+    QNetworkReply *reply = m_nam->get(QNetworkRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, isIndex]() {
+        m_inFlight.remove(key);
+        const QByteArray raw = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+        if (!ok || raw.isEmpty()) return;
+
+        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
+        if (!obj.value("ok").toBool()) return;
+        QVector<DailyBarLite> bars;
+        for (const QJsonValue &v : obj.value("bars").toArray()) {
+            const QJsonObject bo = v.toObject();
+            const int dt = bo.value("date").toString().toInt();
+            const double cl = bo.value("close").toDouble();
+            if (dt > 0 && cl > 0) bars.append({dt, cl});
         }
+        if (bars.isEmpty()) return;
+
+        if (isIndex) {
+            m_indexBars[key] = bars;
+            recomputePendingStocks();
+            if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
+                recomputeCachedStocks({m_snap.stockKey});
+            }
+        } else {
+            m_stockBarsCache[key] = bars;
+            DeviationInfo info = computeDeviation(key, bars);
+            if (info.valid) {
+                m_devCache[key] = info;
+                if (m_snap.stockKey == key) {
+                    m_snap.deviation = info;
+                    update();
+                }
+                emit deviationUpdated(key);
+            } else {
+                m_pendingCompute.insert(key);
+            }
+        }
+    });
+}
+
+void HudOverlay::prewarmWatchlist(const QStringList &stockKeys) {
+    fetchIndexBarsIfNeeded();
+    fetchLiveIndexQuotes();
+    QSet<QString> queued(m_prewarmQueue.begin(), m_prewarmQueue.end());
+    for (const QString &k : stockKeys) {
+        if (k.size() != 7) continue;
+        if (m_stockBarsCache.contains(k) || m_emBackfillInFlight.contains(k) || queued.contains(k)) continue;
+        m_prewarmQueue.append(k);
+        queued.insert(k);
+    }
+    pumpPrewarmQueue();
+}
+
+void HudOverlay::pumpPrewarmQueue() {
+    static constexpr int kMaxPrewarmConcurrent = 6;
+    while (m_prewarmActive < kMaxPrewarmConcurrent && !m_prewarmQueue.isEmpty()) {
+        const QString key = m_prewarmQueue.takeFirst();
+        if (m_stockBarsCache.contains(key) || m_emBackfillInFlight.contains(key)) continue;
+        m_prewarmActive++;
+        fetchEastmoneyBarsForKey(key, false, true);
     }
 }
 
 void HudOverlay::fetchIndexBarsIfNeeded() {
     const QStringList idxKeys = {"1999998", "1000001", "1000688", "0399107", "0399102"};
     for (const QString &ik : idxKeys) {
-        if (m_indexBars.contains(ik)) {
-            if (m_prevTradeDate > 0 && !m_indexBars[ik].isEmpty() && m_indexBars[ik].last().date < m_prevTradeDate) {
-                fetchEastmoneyBarsForKey(ik, true);
-            }
-            continue;
-        }
-        // Prefer Eastmoney daily bars for indices so yesterday's close is never missing even if TDX lday is stale
-        fetchEastmoneyBarsForKey(ik, true);
+        if (m_indexBars.contains(ik)) continue;
+        fetchEastmoneyBarsForKey(ik, true, false);
     }
 }
 
@@ -305,11 +368,7 @@ void HudOverlay::fetchStockBarsForDeviation(const QString &stockKey) {
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
     if (m_stockBarsCache.contains(stockKey)) {
-        const auto &cached = m_stockBarsCache.value(stockKey);
-        if (m_prevTradeDate > 0 && !cached.isEmpty() && cached.last().date < m_prevTradeDate) {
-            fetchEastmoneyBarsForKey(stockKey, false);
-        }
-        DeviationInfo info = computeDeviation(stockKey, cached);
+        DeviationInfo info = computeDeviation(stockKey, m_stockBarsCache.value(stockKey));
         if (info.valid) {
             m_devCache[stockKey] = info;
             if (m_snap.stockKey == stockKey) {
@@ -322,60 +381,7 @@ void HudOverlay::fetchStockBarsForDeviation(const QString &stockKey) {
         }
         return;
     }
-    if (m_agentBaseUrl.isEmpty()) {
-        fetchEastmoneyBarsForKey(stockKey, false);
-        return;
-    }
-    if (m_inFlight.contains(stockKey)) return;
-    m_inFlight.insert(stockKey);
-
-    QUrl url(QString("%1/data/bars?key=%2&period=day&limit=45").arg(m_agentBaseUrl, stockKey));
-    QNetworkReply *reply = m_nam->get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, stockKey]() {
-        m_inFlight.remove(stockKey);
-        const QByteArray raw = reply->readAll();
-        const bool ok = (reply->error() == QNetworkReply::NoError);
-        reply->deleteLater();
-        if (!ok || raw.isEmpty()) {
-            fetchEastmoneyBarsForKey(stockKey, false);
-            return;
-        }
-
-        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
-        if (!obj.value("ok").toBool()) {
-            fetchEastmoneyBarsForKey(stockKey, false);
-            return;
-        }
-        QVector<DailyBarLite> bars;
-        for (const QJsonValue &v : obj.value("bars").toArray()) {
-            const QJsonObject bo = v.toObject();
-            const int dt = bo.value("date").toString().toInt();
-            const double cl = bo.value("close").toDouble();
-            if (dt > 0 && cl > 0) bars.append({dt, cl});
-        }
-        if (bars.isEmpty()) {
-            fetchEastmoneyBarsForKey(stockKey, false);
-            return;
-        }
-        m_stockBarsCache[stockKey] = bars;
-
-        // Auto-backfill from Eastmoney if local TDX lday is missing yesterday's trading bar
-        if (m_prevTradeDate > 0 && bars.last().date < m_prevTradeDate) {
-            fetchEastmoneyBarsForKey(stockKey, false);
-        }
-
-        DeviationInfo info = computeDeviation(stockKey, bars);
-        if (info.valid) {
-            m_devCache[stockKey] = info;
-            if (m_snap.stockKey == stockKey) {
-                m_snap.deviation = info;
-                update();
-            }
-            emit deviationUpdated(stockKey);
-        } else {
-            m_pendingCompute.insert(stockKey);
-        }
-    });
+    fetchEastmoneyBarsForKey(stockKey, false, false);
 }
 
 void HudOverlay::recomputeCachedStocks(const QStringList &keys) {
