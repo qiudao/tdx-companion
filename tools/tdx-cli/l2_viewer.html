@@ -2117,9 +2117,8 @@ async function refreshCacheList() {
   } catch {}
 }
 
-document.getElementById('cacheSelect').addEventListener('change', async (e) => {
-  const fname = e.target.value;
-  if (!fname) return;
+async function loadCacheFile(fname) {
+  if (!fname) return false;
   showToast(`正在秒开本地缓存 ${fname}...`, 8000);
   try {
     const resp = await fetch('/api/cache/' + encodeURIComponent(fname));
@@ -2127,10 +2126,34 @@ document.getElementById('cacheSelect').addEventListener('change', async (e) => {
     const stock = decodeURIComponent(resp.headers.get('X-Tdx-Stock') || '');
     const text = await resp.text();
     parseCSVText(text, stock);
+    return true;
   } catch (err) {
     showToast('读取缓存失败: ' + err.message, 4000);
+    return false;
   }
-});
+}
+
+document.getElementById('cacheSelect').addEventListener('change', (e) => loadCacheFile(e.target.value));
+
+async function initLoad() {
+  if (!location.protocol.startsWith('http')) return;
+  try {
+    const r = await fetch('/api/cache');
+    const d = await r.json();
+    const items = d.items || [];
+    const sel = document.getElementById('cacheSelect');
+    sel.innerHTML = '<option value="">📦 本地缓存...</option>' + items.map((it) =>
+      `<option value="${it.file}">${it.date} ${it.stock} (${it.size_mb.toFixed(1)}MB)</option>`
+    ).join('');
+    // Prefer loading the newest saved local cache on page open/refresh instead of TDX's 899-row tail!
+    if (items.length > 0) {
+      sel.value = items[0].file;
+      await loadCacheFile(items[0].file);
+      return;
+    }
+  } catch {}
+  syncFromTdx();
+}
 
 async function syncFromTdx() {
   const btn = document.getElementById('btnSync');
@@ -2332,45 +2355,93 @@ function drawTongdaxinFS(curK) {
     }
   }
 
-  // Dim future price line (if not blind)
+  // Build 1-minute Tongdaxin intraday points (240 pts, exact Tongdaxin style; current minute ticks live!)
+  const minPts = [];
+  if (useStdGrid) {
+    let lastM = -1;
+    for (let i = 0; i < N; i++) {
+      if (SecIdx.secs[i] < 12600) continue;
+      const m = Math.floor(secToTradingSlot(SecIdx.secs[i]) / 60);
+      if (m !== lastM) {
+        minPts.push({ m, idx: i, p: SecIdx.lastPrice[i], vwap: SecIdx.vwapCents[i] });
+        lastM = m;
+      } else {
+        const pt = minPts[minPts.length - 1];
+        pt.idx = i;
+        pt.p = SecIdx.lastPrice[i];
+        pt.vwap = SecIdx.vwapCents[i];
+      }
+    }
+  }
+  const xOfMin = (m) => padL + (m / 240) * plotW;
+
+  // Dim future 1-min price line (if not blind)
   if (!blind && curK < N - 1) {
     ctx.beginPath();
-    const step = Math.max(1, Math.floor((N - curK) / plotW));
     let started = false;
-    for (let i = curK; i < N; i += step) {
-      if (useStdGrid && SecIdx.secs[i] < 12600) continue;
-      const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    if (useStdGrid) {
+      const curM = Math.floor(secToTradingSlot(SecIdx.secs[curK]) / 60);
+      ctx.moveTo(xOfIdx(curK), yOfP(SecIdx.lastPrice[curK])); started = true;
+      for (const pt of minPts) {
+        if (pt.m <= curM) continue;
+        ctx.lineTo(xOfMin(pt.m), yOfP(pt.p));
+      }
+    } else {
+      for (let i = curK; i < N; i++) {
+        const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
     }
-    ctx.lineTo(xOfIdx(N - 1), yOfP(SecIdx.lastPrice[N - 1]));
     ctx.strokeStyle = 'rgba(180,180,190,0.22)';
     ctx.lineWidth = 1;
     ctx.stroke();
   }
 
-  // Yellow VWAP line up to curK
+  // Yellow VWAP 1-min line up to curK
   const stepPast = Math.max(1, Math.floor(curK / plotW));
   ctx.beginPath();
   let vStarted = false;
-  for (let i = 0; i <= curK; i += stepPast) {
-    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
-    const x = xOfIdx(i), y = yOfP(SecIdx.vwapCents[i]);
-    if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
+  if (useStdGrid) {
+    const curM = Math.floor(secToTradingSlot(SecIdx.secs[curK]) / 60);
+    for (const pt of minPts) {
+      if (pt.m >= curM) break;
+      const x = xOfMin(pt.m), y = yOfP(pt.vwap);
+      if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
+    }
+    if (SecIdx.secs[curK] >= 12600) {
+      const x = xOfIdx(curK), y = yOfP(SecIdx.vwapCents[curK]);
+      if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
+    }
+  } else {
+    for (let i = 0; i <= curK; i += stepPast) {
+      const x = xOfIdx(i), y = yOfP(SecIdx.vwapCents[i]);
+      if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
+    }
   }
-  if (vStarted) ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.vwapCents[curK]));
   ctx.strokeStyle = '#facc15';
   ctx.lineWidth = 1.25;
   ctx.stroke();
 
-  // Crisp White Price line up to curK (authentic Tongdaxin)
+  // Crisp White Price 1-min line up to curK (authentic Tongdaxin 240-min smooth polyline)
   ctx.beginPath();
   let pStarted = false;
-  for (let i = 0; i <= curK; i += stepPast) {
-    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
-    const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
-    if (!pStarted) { ctx.moveTo(x, y); pStarted = true; } else ctx.lineTo(x, y);
+  if (useStdGrid) {
+    const curM = Math.floor(secToTradingSlot(SecIdx.secs[curK]) / 60);
+    for (const pt of minPts) {
+      if (pt.m >= curM) break;
+      const x = xOfMin(pt.m), y = yOfP(pt.p);
+      if (!pStarted) { ctx.moveTo(x, y); pStarted = true; } else ctx.lineTo(x, y);
+    }
+    if (SecIdx.secs[curK] >= 12600) {
+      const x = xOfIdx(curK), y = yOfP(SecIdx.lastPrice[curK]);
+      if (!pStarted) { ctx.moveTo(x, y); pStarted = true; } else ctx.lineTo(x, y);
+    }
+  } else {
+    for (let i = 0; i <= curK; i += stepPast) {
+      const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
+      if (!pStarted) { ctx.moveTo(x, y); pStarted = true; } else ctx.lineTo(x, y);
+    }
   }
-  if (pStarted) ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.lastPrice[curK]));
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.5;
   ctx.stroke();
@@ -2995,10 +3066,7 @@ fsCanvas.addEventListener('mouseleave', () => {
 });
 window.addEventListener('mouseup', () => { fsDragging = false; });
 
-if (location.protocol.startsWith('http')) {
-  refreshCacheList();
-  syncFromTdx();
-}
+initLoad();
 </script>
 </body>
 </html>
