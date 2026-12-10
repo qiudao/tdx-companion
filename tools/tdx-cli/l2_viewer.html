@@ -108,7 +108,7 @@
   .tab-btn.active { background: #991b1b; color: #fff; }
   .spacer { flex: 1; }
 
-  /* Intraday Tab (Tab 2) */
+  /* Intraday Tab (Tab 2) — Exact Tongdaxin 3-column L2 Intraday Layout */
   .fs-workspace {
     display: none;
     width: 100%;
@@ -118,30 +118,30 @@
   }
   .fs-workspace.show { display: flex; }
   .fs-left {
-    flex: 1 1 66%;
+    flex: 1 1 auto;
     min-width: 0;
     height: 100%;
     display: flex;
     flex-direction: column;
     background: #000;
-    padding: 6px 8px;
-    gap: 6px;
   }
   .fs-toolbar {
+    height: 28px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;
     color: #aaa;
-    padding: 0 2px;
+    padding: 0 8px;
+    background: #0d0d0d;
+    border-bottom: 1px solid #4a0000;
     flex-shrink: 0;
   }
   .fs-canvas-wrap {
     flex: 1 1 auto;
     min-height: 0;
     position: relative;
-    border: 1px solid #3a0000;
-    background: #020202;
+    background: #000;
   }
   #fsCanvas {
     width: 100%;
@@ -149,74 +149,207 @@
     display: block;
     cursor: crosshair;
   }
-  .fs-right {
-    width: 440px;
-    flex: 0 0 440px;
+  .fs-ind-bar {
+    height: 22px;
+    background: #0c0c0c;
+    border-top: 1px solid #5a0000;
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .ind-btn {
+    background: transparent;
+    color: #999;
+    border: none;
+    border-right: 1px solid #2b2b2b;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .ind-btn:hover { color: #fff; }
+  .ind-btn.active { color: #facc15; background: #260808; font-weight: 700; }
+
+  /* Middle column: 10-Level Orderbook + Ask1/Bid1 Queue (Tongdaxin L2 style) */
+  .fs-mid {
+    width: 215px;
+    flex: 0 0 215px;
     height: 100%;
-    background: #09090b;
-    border-left: 2px solid #7f0000;
+    background: #000;
+    border-left: 1px solid #7f0000;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    font-variant-numeric: tabular-nums;
   }
-  .diag-banner {
-    background: #141418;
-    border: 1px solid #2e2e36;
-    border-left: 4px solid #facc15;
-    border-radius: 4px;
-    padding: 8px 10px;
+  .ob-section {
+    padding: 3px 6px;
+    border-bottom: 1px solid #5a0000;
+    flex-shrink: 0;
+  }
+  .ob-row {
+    display: grid;
+    grid-template-columns: 36px 58px 1fr;
+    height: 17px;
+    line-height: 17px;
+    font-size: 12px;
+  }
+  .ob-lbl { color: #bbb; }
+  .ob-p { text-align: right; font-weight: 700; }
+  .ob-v { text-align: right; color: #facc15; font-weight: 600; }
+  .ob-div { border-top: 1px solid #5a0000; margin: 2px 0; }
+  .ob-sum {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    height: 17px;
+    line-height: 17px;
+  }
+  .q-section {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    padding: 3px 6px;
+    overflow: hidden;
   }
-  .diag-state { font-size: 14px; font-weight: 700; }
-  .diag-note { font-size: 11px; color: #bbb; line-height: 1.45; }
+  .q-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    padding: 2px 0;
+    border-bottom: 1px solid #3a0000;
+    font-weight: 700;
+  }
+  .q-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 1px 4px;
+    font-size: 11px;
+    line-height: 16px;
+    text-align: right;
+    padding: 2px 0;
+    overflow: hidden;
+    flex: 1 1 50%;
+  }
+
+  /* Right column: Stock Quote + AI Diagnosis + Live Tick Feed */
+  .fs-right {
+    width: 265px;
+    flex: 0 0 265px;
+    height: 100%;
+    background: #000;
+    border-left: 1px solid #7f0000;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;
+  }
+  .q-title-bar {
+    padding: 4px 8px;
+    border-bottom: 1px solid #5a0000;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: #35d4ff;
+    flex-shrink: 0;
+  }
+  .quote-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid #5a0000;
+    font-size: 12px;
+    line-height: 18px;
+    flex-shrink: 0;
+  }
+  .q-pair { display: flex; justify-content: space-between; }
+  .q-pair .k { color: #bbb; }
+  .q-pair .v { font-weight: 700; }
+
+  .diag-mini {
+    padding: 5px 8px;
+    border-bottom: 1px solid #5a0000;
+    background: #0a0a0e;
+    flex-shrink: 0;
+  }
+  .diag-mini-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 3px;
+  }
+  .diag-mini-note { font-size: 11px; color: #aaa; line-height: 1.35; }
   .meter-wrap {
     margin-top: 4px;
-    height: 8px;
+    height: 5px;
     background: #1f1f24;
-    border-radius: 4px;
-    overflow: hidden;
-    position: relative;
-  }
-  .meter-fill {
-    height: 100%;
-    transition: width 0.12s linear;
-  }
-  .kv-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 5px;
-    margin-top: 6px;
-  }
-  .kv {
-    background: #111115;
-    border: 1px solid #24242a;
     border-radius: 3px;
-    padding: 4px 6px;
-    font-size: 11px;
+    overflow: hidden;
   }
-  .kv-k { color: #777; font-size: 10px; }
-  .kv-v { font-weight: 700; font-size: 12px; margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .meter-fill { height: 100%; transition: width 0.12s linear; }
+
+  .right-subtabs {
+    display: flex;
+    border-bottom: 1px solid #5a0000;
+    background: #0c0c0c;
+    flex-shrink: 0;
+  }
+  .rsub-btn {
+    flex: 1;
+    background: transparent;
+    color: #888;
+    border: none;
+    padding: 4px 0;
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    font-weight: 600;
+  }
+  .rsub-btn.active { color: #facc15; background: #260808; }
+
+  .live-ticks {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+  .lt-row {
+    display: grid;
+    grid-template-columns: 60px 56px 1fr 22px;
+    height: 18px;
+    line-height: 18px;
+  }
   .tp-node-list {
     flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
-    display: flex;
+    display: none;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
+    padding: 4px 6px;
   }
+  .tp-node-list.show { display: flex; }
   .tp-node {
     background: #111116;
     border: 1px solid #27272e;
     border-left: 3px solid #facc15;
     border-radius: 3px;
-    padding: 5px 8px;
+    padding: 4px 6px;
     font-size: 11px;
     cursor: pointer;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
   .tp-node:hover { background: #1c1c28; border-color: #666; }
 
@@ -700,64 +833,94 @@
   </div>
 </div>
 
-<!-- Tab 2: Intraday Time-Sharing Replay & Analysis -->
+<!-- Tab 2: Authentic Tongdaxin 3-Column Intraday / K-Line Replay & Analysis -->
 <div class="fs-workspace" id="fsWorkspace">
+  <!-- Left: Tongdaxin Main Chart + Bottom Indicator Strip -->
   <div class="fs-left">
     <div class="fs-toolbar">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <div class="tab-group" id="fsModeGroup">
           <button class="tab-btn active" data-mode="fs">分时</button>
-          <button class="tab-btn" data-mode="1">1分K</button>
-          <button class="tab-btn" data-mode="3">3分K</button>
-          <button class="tab-btn" data-mode="5">5分K</button>
-          <button class="tab-btn" data-mode="15">15分K</button>
+          <button class="tab-btn" data-mode="1">1分钟</button>
+          <button class="tab-btn" data-mode="3">3分钟</button>
+          <button class="tab-btn" data-mode="5">5分钟</button>
+          <button class="tab-btn" data-mode="15">15分钟</button>
         </div>
-        <span id="fsHeadPrice" style="font-size:14px;font-weight:700;">--</span>
-        <span id="fsHeadVwap" class="c-yellow">均价 --</span>
+        <span id="fsHeadPrice" style="font-size:13px;font-weight:700;">--</span>
+        <span id="fsHeadVwap" class="c-yellow" style="font-size:12px;">均价 --</span>
         <span id="fsHeadHover" class="c-cyan" style="font-size:11px;"></span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <label style="cursor:pointer;color:#facc15;font-size:11px;"><input type="checkbox" id="chkBlindMode"> 🙈 盲测</label>
-        <label style="cursor:pointer;color:#aaa;font-size:11px;"><input type="checkbox" id="chkShowSigDots" checked> 异动点</label>
-        <select id="fsSubMode" class="sm-input" style="width:112px;">
-          <option value="net">副图: 累计净委额</option>
-          <option value="seal">副图: 涨停净封单</option>
-        </select>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <label style="cursor:pointer;color:#facc15;font-size:11px;"><input type="checkbox" id="chkBlindMode"> 🙈 盲测模式</label>
+        <label style="cursor:pointer;color:#aaa;font-size:11px;"><input type="checkbox" id="chkShowSigDots" checked> B/S信号标记</label>
       </div>
     </div>
     <div class="fs-canvas-wrap">
       <canvas id="fsCanvas"></canvas>
     </div>
+    <div class="fs-ind-bar" id="fsIndBar">
+      <button class="ind-btn active" data-ind="vol">成交委量</button>
+      <button class="ind-btn" data-ind="net">买卖力道(累计净委)</button>
+      <button class="ind-btn" data-ind="big">大单动向</button>
+      <button class="ind-btn" data-ind="seal">涨停净封单</button>
+      <button class="ind-btn" data-ind="cancel">撤单累计</button>
+    </div>
   </div>
 
-  <div class="fs-right">
-    <div class="card">
-      <div class="card-title">
-        <b>🧠 分时实时结构解析</b>
-        <span id="fsScoreLabel" class="c-yellow">多空力度 --/100</span>
+  <!-- Middle: 10-Level Simulated Orderbook + Ask1/Bid1 Queue -->
+  <div class="fs-mid">
+    <div class="ob-section" id="obAsks"></div>
+    <div class="ob-section" id="obBids"></div>
+    <div class="ob-section" id="obSummary"></div>
+    <div class="q-section">
+      <div class="q-head">
+        <span class="c-green">卖一 <span id="qAsk1P" class="c-red">--</span></span>
+        <span class="c-yellow" id="qAsk1Info">--</span>
       </div>
-      <div class="diag-banner" id="fsDiagBanner">
-        <div class="diag-state c-white" id="fsDiagState">等待数据...</div>
-        <div class="diag-note" id="fsDiagNote">加载数据后将随回放指针实时诊断均线位置、量价背离、承接强度与排撤风险。</div>
-        <div class="meter-wrap"><div class="meter-fill" id="fsMeterFill" style="width:50%;background:#facc15;"></div></div>
+      <div class="q-grid" id="qAsk1Grid"></div>
+      <div class="q-head" style="margin-top:2px;border-top:1px solid #5a0000;padding-top:3px;">
+        <span class="c-red">买一 <span id="qBid1P" class="c-red">--</span></span>
+        <span class="c-yellow" id="qBid1Info">--</span>
       </div>
-      <div class="kv-grid" id="fsKvGrid">
-        <div class="kv"><div class="kv-k">现价 / 涨幅</div><div class="kv-v" id="fsKvP">--</div></div>
-        <div class="kv"><div class="kv-k">均价 / 偏离</div><div class="kv-v" id="fsKvVwap">--</div></div>
-        <div class="kv"><div class="kv-k">高 / 低 / 振幅</div><div class="kv-v" id="fsKvHL">--</div></div>
-        <div class="kv"><div class="kv-k">近30s 委买净额</div><div class="kv-v" id="fsKvNet30">--</div></div>
-        <div class="kv"><div class="kv-k">近30s 大单净委</div><div class="kv-v" id="fsKvBig30">--</div></div>
-        <div class="kv"><div class="kv-k">近30s 买单闪撤</div><div class="kv-v" id="fsKvFlash30">--</div></div>
-      </div>
+      <div class="q-grid" id="qBid1Grid"></div>
     </div>
+  </div>
 
-    <div class="card card-signals">
-      <div class="card-title">
-        <b>🚩 日内关键分时拐点 &amp; 异动（点即跳前5s）</b>
-        <span id="fsNodeCount" class="c-gray">0 个</span>
-      </div>
-      <div class="tp-node-list" id="fsNodeList"></div>
+  <!-- Right: Stock Quote + AI Diagnosis + Live Tick Feed / Turning Points -->
+  <div class="fs-right">
+    <div class="q-title-bar">
+      <span id="fsStockBanner">--</span>
+      <span id="fsScoreLabel" class="c-yellow" style="font-size:11px;">多空 --</span>
     </div>
+    <div class="quote-grid" id="fsQuoteGrid">
+      <div class="q-pair"><span class="k">现价</span><span class="v" id="qNow">--</span></div>
+      <div class="q-pair"><span class="k">今开</span><span class="v" id="qOpen">--</span></div>
+      <div class="q-pair"><span class="k">涨跌</span><span class="v" id="qChg">--</span></div>
+      <div class="q-pair"><span class="k">最高</span><span class="v c-red" id="qHigh">--</span></div>
+      <div class="q-pair"><span class="k">涨幅</span><span class="v" id="qPct">--</span></div>
+      <div class="q-pair"><span class="k">最低</span><span class="v c-green" id="qLow">--</span></div>
+      <div class="q-pair"><span class="k">昨收</span><span class="v c-white" id="qPre">--</span></div>
+      <div class="q-pair"><span class="k">均价</span><span class="v c-yellow" id="qVwap">--</span></div>
+      <div class="q-pair"><span class="k">振幅</span><span class="v c-white" id="qAmp">--</span></div>
+      <div class="q-pair"><span class="k">涨停</span><span class="v c-red" id="qUp">--</span></div>
+      <div class="q-pair"><span class="k">近30s净委</span><span class="v" id="qNet30">--</span></div>
+      <div class="q-pair"><span class="k">跌停</span><span class="v c-green" id="qDn">--</span></div>
+      <div class="q-pair"><span class="k">30s大单</span><span class="v" id="qBig30">--</span></div>
+      <div class="q-pair"><span class="k">30s闪撤</span><span class="v c-yellow" id="qFlash30">--</span></div>
+    </div>
+    <div class="diag-mini" id="fsDiagBanner">
+      <div class="diag-mini-head">
+        <span id="fsDiagState" class="c-white">等待数据...</span>
+      </div>
+      <div class="diag-mini-note" id="fsDiagNote">加载数据后随回放实时诊断分时结构与资金承接。</div>
+      <div class="meter-wrap"><div class="meter-fill" id="fsMeterFill" style="width:50%;background:#facc15;"></div></div>
+    </div>
+    <div class="right-subtabs" id="fsRightTabs">
+      <button class="rsub-btn active" data-rtab="ticks">逐笔明细</button>
+      <button class="rsub-btn" data-rtab="nodes">关键拐点 (<span id="fsNodeCount">0</span>)</button>
+    </div>
+    <div class="live-ticks" id="fsLiveTicks"></div>
+    <div class="tp-node-list" id="fsNodeList"></div>
   </div>
 </div>
 
@@ -855,6 +1018,8 @@ const SecIdx = {
   upNetCum: null,    // Float64Array: prefix sum of net limit-up shares
   vwapCents: null,   // Uint32Array: cumulative volume-weighted avg price in cents
   netAmtCum: null,   // Float64Array: cumulative (buyAmt - sellAmt)
+  bigNetCum: null,   // Float64Array: cumulative (bigBuyAmt - bigSellAmt)
+  cancelAmtCum: null,// Float64Array: cumulative (bcAmt + scAmt)
   runHigh: null,     // Uint32Array: running intraday high up to second k
   runLow: null,      // Uint32Array: running intraday low up to second k
   signals: [],       // [{secIdx, sec, type, cls, title, desc, rowIdx}]
@@ -1070,24 +1235,38 @@ function buildSecondIndex() {
   let sIdx = 0;
   secs[0] = Store.timeSec[0];
   firstRow[0] = 0;
-  let runningPrice = Store.priceCents[0] || Store.preCloseCents || 100;
+  let runningPrice = Store.priceCents[0] || Store.preCloseCents || 1000;
+  let secPrices = []; // collect limit order prices within current second for robust median
+
+  function finalizeSecPrice() {
+    if (secPrices.length > 0) {
+      secPrices.sort((a, b) => a - b);
+      // Median eliminates 22.73/27.78 outlier orders cleanly!
+      runningPrice = secPrices[secPrices.length >> 1];
+      secPrices.length = 0;
+    }
+    lastPrice[sIdx] = runningPrice;
+  }
 
   for (let i = 0; i < n; i++) {
     const t = Store.timeSec[i];
     if (t !== secs[sIdx]) {
       lastRow[sIdx] = i;
-      lastPrice[sIdx] = runningPrice;
+      finalizeSecPrice();
       sIdx++;
       secs[sIdx] = t;
       firstRow[sIdx] = i;
     }
     const p = Store.priceCents[i];
-    if (p > 0) runningPrice = p;
+    const fc = Store.flagCode[i];
+    // Collect limit buy/sell prices (2B/2S) for median market price
+    if (p > 0 && (fc === 0 || fc === 1)) {
+      secPrices.push(p);
+    }
     const effP = (p > 0 ? p : runningPrice) / 100.0;
     const hands = Store.volHands[i];
     const sh = hands * 100 + Store.oddShares[i];
     const amt = effP * sh;
-    const fc = Store.flagCode[i];
     const csec = Store.cancelSec[i];
 
     if (fc === 6) { // BC
@@ -1110,14 +1289,14 @@ function buildSecondIndex() {
     }
   }
   lastRow[sIdx] = n;
-  lastPrice[sIdx] = runningPrice;
+  finalizeSecPrice();
 
-  let cumUp = 0;
-  let cumNet = 0;
-  let cumVwapAmt = 0;
-  let cumVwapSh = 0;
+  let cumUp = 0, cumNet = 0, cumBigNet = 0, cumCancel = 0;
+  let cumVwapAmt = 0, cumVwapSh = 0;
   const vwapCents = new Uint32Array(uCnt);
   const netAmtCum = new Float64Array(uCnt);
+  const bigNetCum = new Float64Array(uCnt);
+  const cancelAmtCum = new Float64Array(uCnt);
   const runHigh = new Uint32Array(uCnt);
   const runLow = new Uint32Array(uCnt);
   let rHi = 0, rLo = 0xFFFFFFFF;
@@ -1128,19 +1307,23 @@ function buildSecondIndex() {
     upNetCum[k] = cumUp;
     cumNet += (buyAmt[k] - sellAmt[k]);
     netAmtCum[k] = cumNet;
+    cumBigNet += (bigBuyAmt[k] - bigSellAmt[k]);
+    bigNetCum[k] = cumBigNet;
+    cumCancel += (bcAmt[k] + scAmt[k]);
+    cancelAmtCum[k] = cumCancel;
     const pk = lastPrice[k];
     const secAmt = buyAmt[k] + sellAmt[k];
-    if (pk > 0 && secAmt > 0) {
+    if (pk > 0 && secAmt > 0 && secs[k] >= 12600) {
       cumVwapAmt += secAmt;
       cumVwapSh += secAmt / (pk / 100.0);
     }
     vwapCents[k] = cumVwapSh > 0 ? Math.round((cumVwapAmt / cumVwapSh) * 100) : pk;
-    if (pk > 0) {
+    if (pk > 0 && secs[k] >= 12600) {
       if (pk > rHi) { rHi = pk; maxHighIdx = k; }
       if (pk < rLo) { rLo = pk; minLowIdx = k; }
       if (firstUpIdx < 0 && limUp > 0 && pk >= limUp) firstUpIdx = k;
     }
-    runHigh[k] = rHi;
+    runHigh[k] = rHi > 0 ? rHi : pk;
     runLow[k] = rLo < 0xFFFFFFFF ? rLo : pk;
   }
 
@@ -1256,6 +1439,8 @@ function buildSecondIndex() {
   SecIdx.upNetCum = upNetCum;
   SecIdx.vwapCents = vwapCents;
   SecIdx.netAmtCum = netAmtCum;
+  SecIdx.bigNetCum = bigNetCum;
+  SecIdx.cancelAmtCum = cancelAmtCum;
   SecIdx.runHigh = runHigh;
   SecIdx.runLow = runLow;
   SecIdx.signals = signals;
@@ -1968,11 +2153,13 @@ document.getElementById('btnSync').addEventListener('click', syncFromTdx);
 // ===== Tab 2: Intraday Time-Sharing & 1/3/5/15m K-Line Replay =====
 let activeTab = 'l2';
 let fsMode = 'fs'; // 'fs' | '1' | '3' | '5' | '15'
+let fsInd = 'vol'; // 'vol' | 'net' | 'big' | 'seal' | 'cancel'
+let fsRightTab = 'ticks'; // 'ticks' | 'nodes'
 const fsCanvas = document.getElementById('fsCanvas');
 const fsCtx = fsCanvas.getContext('2d');
 let fsHoverX = -1;
 let fsDragging = false;
-let lastRenderedCandles = []; // for K-line click/hover mapping
+let lastRenderedCandles = [];
 
 document.getElementById('mainTabs').addEventListener('click', (e) => {
   const btn = e.target.closest('.tab-btn');
@@ -1983,12 +2170,8 @@ document.getElementById('mainTabs').addEventListener('click', (e) => {
   document.querySelectorAll('#mainTabs .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
   document.getElementById('l2Workspace').style.display = tab === 'l2' ? 'flex' : 'none';
   document.getElementById('fsWorkspace').classList.toggle('show', tab === 'fs');
-  if (tab === 'fs') {
-    renderIntraday();
-  } else {
-    render();
-    renderAnalysis();
-  }
+  if (tab === 'fs') renderIntraday();
+  else { render(); renderAnalysis(); }
 });
 
 document.getElementById('fsModeGroup').addEventListener('click', (e) => {
@@ -2000,9 +2183,25 @@ document.getElementById('fsModeGroup').addEventListener('click', (e) => {
   renderIntraday();
 });
 
+document.getElementById('fsIndBar').addEventListener('click', (e) => {
+  const btn = e.target.closest('.ind-btn');
+  if (!btn) return;
+  fsInd = btn.dataset.ind;
+  document.querySelectorAll('#fsIndBar .ind-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  renderIntraday();
+});
+
+document.getElementById('fsRightTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.rsub-btn');
+  if (!btn) return;
+  fsRightTab = btn.dataset.rtab;
+  document.querySelectorAll('#fsRightTabs .rsub-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  document.getElementById('fsLiveTicks').style.display = fsRightTab === 'ticks' ? 'block' : 'none';
+  document.getElementById('fsNodeList').classList.toggle('show', fsRightTab === 'nodes');
+});
+
 document.getElementById('chkBlindMode').addEventListener('change', () => renderIntraday());
 document.getElementById('chkShowSigDots').addEventListener('change', () => renderIntraday());
-document.getElementById('fsSubMode').addEventListener('change', () => renderIntraday());
 window.addEventListener('resize', () => { if (activeTab === 'fs') renderIntraday(); });
 
 // Convert trading second (since 06:00:00) to A-share continuous trading slot [0..14400]
@@ -2050,15 +2249,12 @@ function drawTongdaxinFS(curK) {
 
   const blind = document.getElementById('chkBlindMode').checked;
   const showSigs = document.getElementById('chkShowSigDots').checked;
-  const subMode = document.getElementById('fsSubMode').value;
 
-  const padL = 58, padR = 56, padT = 14, padB = 22;
+  const padL = 56, padR = 54, padT = 10, padB = 20;
   const plotW = W - padL - padR;
-  const mainH = Math.floor((H - padT - padB) * 0.58);
-  const midTop = padT + mainH + 12;
-  const midH = Math.floor((H - padT - padB) * 0.19);
-  const botTop = midTop + midH + 12;
-  const botH = Math.max(40, H - padB - botTop);
+  const mainH = Math.floor((H - padT - padB) * 0.68);
+  const subTop = padT + mainH + 4;
+  const subH = Math.max(60, H - padB - subTop);
 
   // Use standard 4-hour Tongdaxin 240-min grid if data spans >= 3 minutes
   const totalSpanSec = SecIdx.secs[N - 1] - SecIdx.secs[0];
@@ -2067,79 +2263,72 @@ function drawTongdaxinFS(curK) {
     ? padL + (secToTradingSlot(SecIdx.secs[idx]) / 14400) * plotW
     : padL + (N > 1 ? (idx / (N - 1)) * plotW : 0);
 
-  // Symmetric Y-axis around preClose (Tongdaxin style)
+  // Symmetric Y-axis around preClose (Tongdaxin style: 14 horizontal lines, 7 above & 7 below)
   const scanEnd = blind ? curK + 1 : N;
   const pre = Store.preCloseCents || SecIdx.lastPrice[0] || 1000;
   let maxDev = Math.max(10, Math.round(pre * 0.01));
   for (let i = 0; i < scanEnd; i++) {
+    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
     const p = SecIdx.lastPrice[i];
     if (p > 0) {
       const d = Math.abs(p - pre);
       if (d > maxDev) maxDev = d;
     }
   }
-  maxDev = Math.ceil(maxDev * 1.06);
+  maxDev = Math.ceil(maxDev * 1.04);
   const minP = pre - maxDev;
   const maxP = pre + maxDev;
   const yOfP = (p) => padT + mainH - ((p - minP) / (maxP - minP)) * mainH;
 
   // Outer red border (Tongdaxin signature)
-  ctx.strokeStyle = '#6b0000';
+  ctx.strokeStyle = '#7f0000';
   ctx.lineWidth = 1;
   ctx.strokeRect(padL, padT, plotW, mainH);
-  ctx.strokeRect(padL, midTop, plotW, midH);
-  ctx.strokeRect(padL, botTop, plotW, botH);
+  ctx.strokeRect(padL, subTop, plotW, subH);
 
-  // Horizontal grid lines (8 rows: 4 above preClose, 4 below)
+  // 14 horizontal grid lines (7 above preClose, 7 below)
   ctx.font = '11px Menlo, Consolas, monospace';
-  for (let g = 0; g <= 8; g++) {
-    const gy = padT + (mainH / 8) * g;
-    const gp = maxP - ((maxP - minP) / 8) * g;
+  const hDivs = 14;
+  for (let g = 0; g <= hDivs; g++) {
+    const gy = padT + (mainH / hDivs) * g;
+    const gp = maxP - ((maxP - minP) / hDivs) * g;
     const pct = (gp - pre) / pre * 100;
-    if (g > 0 && g < 8) {
-      ctx.strokeStyle = g === 4 ? '#7f1d1d' : '#260808';
-      if (g === 4) ctx.setLineDash([4, 3]);
+    if (g > 0 && g < hDivs) {
+      ctx.strokeStyle = g === 7 ? '#888888' : '#2d0606';
+      if (g === 7) ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (g % 2 === 0) {
-      const col = g < 4 ? '#ff3b30' : g > 4 ? '#28d74b' : '#ffffff';
+    if (g % 2 === 1 || g === 0 || g === 7 || g === hDivs) {
+      const col = g < 7 ? '#ff3b30' : g > 7 ? '#28d74b' : '#ffffff';
       ctx.fillStyle = col;
       ctx.textAlign = 'right';
       ctx.fillText((gp / 100).toFixed(2), padL - 5, gy + 4);
       ctx.textAlign = 'left';
-      ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(2) + '%', padL + plotW + 5, gy + 4);
+      ctx.fillText(Math.abs(pct).toFixed(2) + '%', padL + plotW + 5, gy + 4);
     }
   }
 
-  // Vertical time gridlines (Tongdaxin 09:30 / 10:00 / 10:30 / 11:00 / 11:30|13:00 / 13:30 / 14:00 / 14:30 / 15:00)
+  // Vertical time gridlines (09:30 .. 15:00)
   if (useStdGrid) {
-    const labels = ['09:30', '10:00', '10:30', '11:00', '11:30/13:00', '13:30', '14:00', '14:30', '15:00'];
+    const labels = ['09:30', '', '10:30', '', '13:00', '', '14:00', '', '15:00'];
     for (let g = 0; g <= 8; g++) {
       const gx = padL + (g / 8) * plotW;
       if (g > 0 && g < 8) {
-        ctx.strokeStyle = g === 4 ? '#7f0000' : '#260808';
+        ctx.strokeStyle = g === 4 ? '#7f0000' : '#2d0606';
         ctx.lineWidth = g === 4 ? 1.2 : 1;
         if (g % 2 === 1) ctx.setLineDash([2, 3]);
         ctx.beginPath();
         ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + mainH);
-        ctx.moveTo(gx, midTop); ctx.lineTo(gx, midTop + midH);
-        ctx.moveTo(gx, botTop); ctx.lineTo(gx, botTop + botH);
+        ctx.moveTo(gx, subTop); ctx.lineTo(gx, subTop + subH);
         ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.lineWidth = 1;
+        ctx.setLineDash([]); ctx.lineWidth = 1;
       }
-      ctx.fillStyle = '#999';
-      ctx.textAlign = g === 0 ? 'left' : g === 8 ? 'right' : 'center';
-      ctx.fillText(labels[g], gx, H - 6);
-    }
-  } else {
-    for (let g = 0; g <= 4; g++) {
-      const gi = Math.min(N - 1, Math.round((g / 4) * (N - 1)));
-      const gx = xOfIdx(gi);
-      ctx.fillStyle = '#999';
-      ctx.textAlign = g === 0 ? 'left' : g === 4 ? 'right' : 'center';
-      ctx.fillText(fmtTimeSec(SecIdx.secs[gi]), gx, H - 6);
+      if (labels[g]) {
+        ctx.fillStyle = '#cc2222';
+        ctx.textAlign = g === 0 ? 'left' : g === 8 ? 'right' : 'center';
+        ctx.fillText(labels[g], gx, H - 5);
+      }
     }
   }
 
@@ -2149,6 +2338,7 @@ function drawTongdaxinFS(curK) {
     const step = Math.max(1, Math.floor((N - curK) / plotW));
     let started = false;
     for (let i = curK; i < N; i += step) {
+      if (useStdGrid && SecIdx.secs[i] < 12600) continue;
       const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
       if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
     }
@@ -2161,95 +2351,56 @@ function drawTongdaxinFS(curK) {
   // Yellow VWAP line up to curK
   const stepPast = Math.max(1, Math.floor(curK / plotW));
   ctx.beginPath();
+  let vStarted = false;
   for (let i = 0; i <= curK; i += stepPast) {
+    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
     const x = xOfIdx(i), y = yOfP(SecIdx.vwapCents[i]);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
   }
-  ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.vwapCents[curK]));
+  if (vStarted) ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.vwapCents[curK]));
   ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 1.3;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
 
-  // White Price line up to curK (authentic Tongdaxin crisp white)
+  // Crisp White Price line up to curK (authentic Tongdaxin)
   ctx.beginPath();
+  let pStarted = false;
   for (let i = 0; i <= curK; i += stepPast) {
+    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
     const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (!pStarted) { ctx.moveTo(x, y); pStarted = true; } else ctx.lineTo(x, y);
   }
-  ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.lastPrice[curK]));
+  if (pStarted) ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.lastPrice[curK]));
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  // Middle panel: 1-minute Tongdaxin volume bars (yellow/red/green)
-  const minBuckets = new Map(); // slotMin (0..240) -> {amt, buy, sell, lastIdx}
-  let maxMinAmt = 1;
-  for (let i = 0; i < scanEnd; i++) {
-    const key = useStdGrid ? Math.floor(secToTradingSlot(SecIdx.secs[i]) / 60) : i;
-    let b = minBuckets.get(key);
-    if (!b) { b = { amt: 0, buy: 0, sell: 0, lastIdx: i }; minBuckets.set(key, b); }
-    b.buy += SecIdx.buyAmt[i];
-    b.sell += SecIdx.sellAmt[i];
-    b.amt = b.buy + b.sell;
-    b.lastIdx = i;
-    if (b.amt > maxMinAmt) maxMinAmt = b.amt;
-  }
-  const barW = useStdGrid ? Math.max(1.5, (plotW / 240) * 0.72) : Math.max(2, (plotW / Math.max(1, N)) * 0.7);
-  for (const [key, b] of minBuckets.entries()) {
-    const x = useStdGrid ? padL + (key / 240) * plotW : xOfIdx(key);
-    const bh = Math.max(1, (b.amt / maxMinAmt) * (midH - 14));
-    const isPast = b.lastIdx <= curK;
-    ctx.fillStyle = isPast ? (b.buy >= b.sell ? '#ef4444' : '#28d74b') : 'rgba(110,110,120,0.22)';
-    ctx.fillRect(x, midTop + midH - bh, barW, bh);
-  }
-  ctx.fillStyle = '#aaa'; ctx.textAlign = 'left';
-  ctx.fillText(useStdGrid ? '每分钟委单额 (红买/绿卖)' : '每秒委单额 (红买/绿卖)', padL + 4, midTop + 11);
-
-  // Bottom panel: Cumulative net order flow or Limit-up net seal
-  const subArr = subMode === 'seal' ? SecIdx.upNetCum : SecIdx.netAmtCum;
-  let subMin = 0, subMax = 0;
-  for (let i = 0; i < scanEnd; i += Math.max(1, Math.floor(scanEnd / plotW))) {
-    const v = subArr[i];
-    if (v < subMin) subMin = v;
-    if (v > subMax) subMax = v;
-  }
-  if (subMax === subMin) { subMax += 1; subMin -= 1; }
-  const yOfSub = (v) => botTop + botH - 2 - ((v - subMin) / (subMax - subMin)) * (botH - 16);
-  const zy = yOfSub(0);
-  if (zy >= botTop && zy <= botTop + botH) {
-    ctx.strokeStyle = '#3f3f46'; ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(padL + plotW, zy); ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  ctx.beginPath();
-  for (let i = 0; i <= curK; i += stepPast) {
-    const x = xOfIdx(i), y = yOfSub(subArr[i]);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  }
-  ctx.lineTo(xOfIdx(curK), yOfSub(subArr[curK]));
-  ctx.strokeStyle = subMode === 'seal' ? '#f97316' : '#38bdf8';
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  ctx.fillStyle = '#aaa'; ctx.textAlign = 'left';
-  ctx.fillText(subMode === 'seal' ? '涨停价累计净封单(股)' : '累计委买净额(委买-委卖)', padL + 4, botTop + 11);
 
-  // Anomaly dots
+  // Bottom indicator panel (32% height, controlled by fsInd)
+  drawFSBottomIndicator(ctx, padL, padR, subTop, plotW, subH, curK, scanEnd, useStdGrid, xOfIdx, stepPast);
+
+  // Authentic Tongdaxin B / S square badges on intraday curve!
   if (showSigs) {
-    const cMap = { buy: '#ef4444', warn: '#facc15', sell: '#22c55e', cancelS: '#38bdf8' };
+    ctx.font = 'bold 10px Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
     for (const s of SecIdx.signals) {
       if (blind && s.secIdx > curK) continue;
+      if (useStdGrid && SecIdx.secs[s.secIdx] < 12600) continue;
       const sx = xOfIdx(s.secIdx), sy = yOfP(SecIdx.lastPrice[s.secIdx]);
-      ctx.fillStyle = cMap[s.type];
-      ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, Math.PI * 2); ctx.fill();
+      const bg = s.type === 'buy' ? '#dc2626' : s.type === 'sell' ? '#16a34a' : s.type === 'warn' ? '#ca8a04' : '#0284c7';
+      const ch = s.type === 'buy' ? 'B' : s.type === 'sell' ? 'S' : s.type === 'warn' ? '撤' : '压';
+      ctx.fillStyle = bg;
+      ctx.fillRect(sx - 6, sy - 7, 12, 13);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(ch, sx, sy + 3);
     }
   }
 
   // Current playback vertical cursor
   const curX = xOfIdx(curK), curY = yOfP(SecIdx.lastPrice[curK]);
   ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-  ctx.beginPath(); ctx.moveTo(curX, padT); ctx.lineTo(curX, botTop + botH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(curX, padT); ctx.lineTo(curX, subTop + subH); ctx.stroke();
   ctx.fillStyle = '#facc15';
-  ctx.beginPath(); ctx.arc(curX, curY, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(curX, curY, 3.5, 0, Math.PI * 2); ctx.fill();
 
   // Hover crosshair
   if (fsHoverX >= padL && fsHoverX <= padL + plotW) {
@@ -2258,14 +2409,90 @@ function drawTongdaxinFS(curK) {
       const hx = xOfIdx(hk), hy = yOfP(SecIdx.lastPrice[hk]);
       ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.setLineDash([2, 3]);
       ctx.beginPath();
-      ctx.moveTo(hx, padT); ctx.lineTo(hx, botTop + botH);
+      ctx.moveTo(hx, padT); ctx.lineTo(hx, subTop + subH);
       ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy);
       ctx.stroke(); ctx.setLineDash([]);
       const hp = SecIdx.lastPrice[hk], hpct = (hp - pre) / pre * 100;
       document.getElementById('fsHeadHover').textContent =
-        `${fmtTimeSec(SecIdx.secs[hk])} 价${(hp/100).toFixed(2)}(${hpct>=0?'+':''}${hpct.toFixed(2)}%) 均${(SecIdx.vwapCents[hk]/100).toFixed(2)} 买${fmtWan(SecIdx.buyAmt[hk])} 卖${fmtWan(SecIdx.sellAmt[hk])}`;
+        `${fmtTimeSec(SecIdx.secs[hk])} 价${(hp/100).toFixed(2)}(${hpct>=0?'+':''}${hpct.toFixed(2)}%) 均${(SecIdx.vwapCents[hk]/100).toFixed(2)}`;
     }
   }
+}
+
+function drawFSBottomIndicator(ctx, padL, padR, subTop, plotW, subH, curK, scanEnd, useStdGrid, xOfIdx, stepPast) {
+  ctx.font = '10px Menlo, Consolas, monospace';
+  if (fsInd === 'vol') {
+    // Classic Tongdaxin 1-minute thin vertical bars with left & right scale numbers!
+    const minBuckets = new Map();
+    let maxVal = 1;
+    for (let i = 0; i < scanEnd; i++) {
+      if (useStdGrid && SecIdx.secs[i] < 12600) continue;
+      const key = useStdGrid ? Math.floor(secToTradingSlot(SecIdx.secs[i]) / 60) : i;
+      let b = minBuckets.get(key);
+      if (!b) { b = { amt: 0, buy: 0, sell: 0, lastIdx: i }; minBuckets.set(key, b); }
+      b.buy += SecIdx.buyAmt[i]; b.sell += SecIdx.sellAmt[i];
+      b.amt = b.buy + b.sell; b.lastIdx = i;
+      if (b.amt > maxVal) maxVal = b.amt;
+    }
+    // 5 horizontal gridlines & scale labels on BOTH left and right (exact Tongdaxin!)
+    for (let g = 1; g <= 5; g++) {
+      const gy = subTop + subH - (g / 5) * subH;
+      const gv = (maxVal / 5) * g;
+      ctx.strokeStyle = '#240606';
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
+      const lbl = fmtWan(gv);
+      ctx.fillStyle = '#d4b44a';
+      ctx.textAlign = 'right'; ctx.fillText(lbl, padL - 5, gy + 4);
+      ctx.textAlign = 'left'; ctx.fillText(lbl, padL + plotW + 5, gy + 4);
+    }
+    const barW = useStdGrid ? Math.max(1.5, (plotW / 240) * 0.55) : Math.max(2, (plotW / Math.max(1, SecIdx.n)) * 0.6);
+    for (const [key, b] of minBuckets.entries()) {
+      const x = useStdGrid ? padL + (key / 240) * plotW : xOfIdx(key);
+      const bh = Math.max(1, (b.amt / maxVal) * (subH - 4));
+      const isPast = b.lastIdx <= curK;
+      ctx.fillStyle = isPast ? (b.buy >= b.sell ? '#ff3b30' : '#28d74b') : 'rgba(110,110,120,0.22)';
+      ctx.fillRect(x, subTop + subH - bh, barW, bh);
+    }
+    return;
+  }
+
+  // Curve indicators: net | big | seal | cancel
+  const arrMap = {
+    net: [SecIdx.netAmtCum, '#38bdf8', '买卖力道(累计委买净额)', fmtWan],
+    big: [SecIdx.bigNetCum, '#facc15', '大单动向(累计大单净委)', fmtWan],
+    seal: [SecIdx.upNetCum, '#f97316', '涨停价累计净封单', fmtSh],
+    cancel: [SecIdx.cancelAmtCum, '#d946ef', '全天撤单累计金额', fmtWan],
+  };
+  const [arr, col, label, fmtFn] = arrMap[fsInd] || arrMap.net;
+  let vMin = 0, vMax = 0;
+  for (let i = 0; i < scanEnd; i += Math.max(1, Math.floor(scanEnd / plotW))) {
+    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
+    if (arr[i] < vMin) vMin = arr[i];
+    if (arr[i] > vMax) vMax = arr[i];
+  }
+  if (vMax === vMin) { vMax += 1; vMin -= 1; }
+  const yOfV = (v) => subTop + subH - 4 - ((v - vMin) / (vMax - vMin)) * (subH - 18);
+  const zy = yOfV(0);
+  if (zy >= subTop && zy <= subTop + subH) {
+    ctx.strokeStyle = '#52525b'; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(padL + plotW, zy); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.beginPath();
+  let st = false;
+  for (let i = 0; i <= curK; i += stepPast) {
+    if (useStdGrid && SecIdx.secs[i] < 12600) continue;
+    const x = xOfIdx(i), y = yOfV(arr[i]);
+    if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+  }
+  if (st) ctx.lineTo(xOfIdx(curK), yOfV(arr[curK]));
+  ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.stroke();
+
+  ctx.fillStyle = col; ctx.textAlign = 'left';
+  ctx.fillText(`${label}: ${fmtFn(arr[curK])}`, padL + 6, subTop + 13);
+  ctx.fillStyle = '#999';
+  ctx.textAlign = 'right'; ctx.fillText(fmtFn(vMax), padL - 5, subTop + 12);
+  ctx.fillText(fmtFn(vMin), padL - 5, subTop + subH - 3);
 }
 
 // ===== Authentic Tongdaxin 1 / 3 / 5 / 15-Minute K-Line Replay =====
@@ -2324,7 +2551,7 @@ function drawTongdaxinKline(curK, periodMin) {
   ctx.clearRect(0, 0, W, H);
 
   const blind = document.getElementById('chkBlindMode').checked;
-  const subMode = document.getElementById('fsSubMode').value;
+  const subMode = fsInd === 'seal' ? 'seal' : 'net';
   const candles = buildCandles(curK, periodMin);
   lastRenderedCandles = candles;
   if (candles.length === 0) return;
@@ -2506,6 +2733,8 @@ function renderIntradayAnalysis(k) {
   const p = SecIdx.lastPrice[k];
   const vwap = SecIdx.vwapCents[k];
   const pre = Store.preCloseCents || SecIdx.lastPrice[0] || 1000;
+  const openP = SecIdx.lastPrice[0] || pre;
+  const chg = (p - pre) / 100;
   const pct = (p - pre) / pre * 100;
   const vwapDiff = vwap > 0 ? (p - vwap) / vwap * 100 : 0;
   const hi = SecIdx.runHigh[k], lo = SecIdx.runLow[k];
@@ -2513,7 +2742,9 @@ function renderIntradayAnalysis(k) {
 
   // Rolling 30s stats
   let wB = 0, wS = 0, wBigB = 0, wBigS = 0, wFBC = 0;
+  let winStartK = k;
   for (let j = k; j >= 0 && tNow - SecIdx.secs[j] <= 30; j--) {
+    winStartK = j;
     wB += SecIdx.buyAmt[j]; wS += SecIdx.sellAmt[j];
     wBigB += SecIdx.bigBuyAmt[j]; wBigS += SecIdx.bigSellAmt[j];
     wFBC += SecIdx.flashBCSh[j];
@@ -2525,80 +2756,179 @@ function renderIntradayAnalysis(k) {
 
   // Bull/Bear Strength Score (0..100)
   let score = 50;
-  score += Math.max(-18, Math.min(18, vwapDiff * 8));      // Above/below VWAP
-  score += (buyRatio - 0.5) * 40;                          // 30s buy/sell flow
-  score += (bigRatio - 0.5) * 30;                          // 30s big order direction
-  if (wFBC > 50000) score -= 10;                           // Flash cancel warning penalty
+  score += Math.max(-18, Math.min(18, vwapDiff * 8));
+  score += (buyRatio - 0.5) * 40;
+  score += (bigRatio - 0.5) * 30;
+  if (wFBC > 50000) score -= 10;
   score = Math.max(0, Math.min(100, Math.round(score)));
 
   // Automatic market phase diagnosis
-  let stateText = '', stateCls = 'c-white', borderCol = '#facc15', noteText = '';
+  let stateText = '', stateCls = 'c-white', noteText = '';
   const atLimitUp = Store.limitUpCents > 0 && p >= Store.limitUpCents;
   const atLimitDn = Store.limitDownCents > 0 && p <= Store.limitDownCents;
-
   if (atLimitUp) {
     const upSh = SecIdx.upNetCum[k];
     if (wFBC > 50000 || bigNet30 < -5000000) {
-      stateText = '⚠️ 涨停板博弈（注意排撤/炸板风险）';
-      stateCls = 'c-yellow'; borderCol = '#facc15';
-      noteText = `当前触及涨停 ${(p/100).toFixed(2)}，累计净封单 ${fmtSh(upSh)}，但近30s买单闪撤 ${fmtSh(wFBC)}、大单净委 ${fmtWan(bigNet30)}，需盯紧封单是否松动。`;
+      stateText = '⚠️ 涨停博弈(排撤/炸板警报)'; stateCls = 'c-yellow';
+      noteText = `净封单 ${fmtSh(upSh)}，近30s 买闪撤 ${fmtSh(wFBC)}，大单 ${fmtWan(bigNet30)}。`;
     } else {
-      stateText = '🔥 涨停强势封板';
-      stateCls = 'c-red'; borderCol = '#ef4444';
-      noteText = `涨停价 ${(p/100).toFixed(2)}，累计净封单 ${fmtSh(upSh)}，近30s 委买净额 ${fmtWan(net30)}，资金锁仓承接稳定。`;
+      stateText = '🔥 涨停强势封板'; stateCls = 'c-red';
+      noteText = `净封单 ${fmtSh(upSh)}，近30s 委买净额 ${fmtWan(net30)}，锁仓稳定。`;
     }
   } else if (atLimitDn) {
-    stateText = '💣 跌停承压 / 核按钮状态';
-    stateCls = 'c-green'; borderCol = '#22c55e';
-    noteText = `跌停价 ${(p/100).toFixed(2)}，近30s 委卖压力 ${fmtWan(wS)}，观察是否有大买单翘板承接。`;
+    stateText = '💣 跌停承压 / 核按钮'; stateCls = 'c-green';
+    noteText = `跌停 ${(p/100).toFixed(2)}，观察是否有大买单翘板。`;
   } else if (vwapDiff >= 0.5 && score >= 62) {
-    stateText = '🚀 均线上方强势推进';
-    stateCls = 'c-red'; borderCol = '#ef4444';
-    noteText = `价格高于分时均价 +${vwapDiff.toFixed(2)}%，近30s 大单净委 ${bigNet30>=0?'+':''}${fmtWan(bigNet30)}，多头主导节奏。`;
+    stateText = '🚀 均线上方强势推进'; stateCls = 'c-red';
+    noteText = `高出均价 +${vwapDiff.toFixed(2)}%，30s 大单 ${bigNet30>=0?'+':''}${fmtWan(bigNet30)}。`;
   } else if (vwapDiff >= 0 && net30 < 0 && wFBC > 30000) {
-    stateText = '⚠️ 均线上方背离（高位闪撤/分歧）';
-    stateCls = 'c-yellow'; borderCol = '#facc15';
-    noteText = `价格仍在均线上方，但近30s 委买净额转负(${fmtWan(net30)})且出现 ${fmtSh(wFBC)} 买单闪撤，警惕冲高回落。`;
+    stateText = '⚠️ 高位背离(闪撤分歧)'; stateCls = 'c-yellow';
+    noteText = `仍在均线上但净委转负(${fmtWan(net30)})，买闪撤 ${fmtSh(wFBC)}。`;
   } else if (vwapDiff < -0.5 && bigNet30 > 2000000) {
-    stateText = '💎 均线下方急跌承接（大单低吸）';
-    stateCls = 'c-cyan'; borderCol = '#38bdf8';
-    noteText = `价格低于均线 ${vwapDiff.toFixed(2)}%，但近30s 主力大单逆势净委买 +${fmtWan(bigNet30)}，关注反抽均线力度。`;
+    stateText = '💎 急跌承接(大单低吸)'; stateCls = 'c-cyan';
+    noteText = `低于均价 ${vwapDiff.toFixed(2)}%，主力大单逆势净委买 +${fmtWan(bigNet30)}。`;
   } else if (vwapDiff < -0.3 && score <= 42) {
-    stateText = '📉 跌破均线弱势承压';
-    stateCls = 'c-green'; borderCol = '#22c55e';
-    noteText = `价格运行在均线下方 ${vwapDiff.toFixed(2)}%，近30s 委卖净压制 ${fmtWan(net30)}，承接偏弱。`;
+    stateText = '📉 跌破均线弱势承压'; stateCls = 'c-green';
+    noteText = `低于均价 ${vwapDiff.toFixed(2)}%，30s 委卖压制 ${fmtWan(net30)}。`;
   } else {
-    stateText = '⚖️ 均线附近震荡换手';
-    stateCls = 'c-white'; borderCol = '#a1a1aa';
-    noteText = `价格紧贴分时均价(${vwapDiff>=0?'+':''}${vwapDiff.toFixed(2)}%)，近30s 委买 ${fmtWan(wB)} vs 委卖 ${fmtWan(wS)}，多空暂时均衡。`;
+    stateText = '⚖️ 均线附近震荡换手'; stateCls = 'c-white';
+    noteText = `贴近均价(${vwapDiff>=0?'+':''}${vwapDiff.toFixed(2)}%)，买${fmtWan(wB)} vs 卖${fmtWan(wS)}。`;
   }
 
+  // Update Header & Right Quote Table
   const pCls = pct > 0.01 ? 'c-red' : pct < -0.01 ? 'c-green' : 'c-white';
   document.getElementById('fsHeadPrice').innerHTML = `<span class="${pCls}">${(p/100).toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(2)}%)</span>`;
-  document.getElementById('fsHeadVwap').textContent = `均价 ${(vwap/100).toFixed(2)} (${vwapDiff>=0?'+':''}${vwapDiff.toFixed(2)}%)`;
+  document.getElementById('fsHeadVwap').textContent = `均价 ${(vwap/100).toFixed(2)}`;
+  document.getElementById('fsStockBanner').textContent = Store.stock || 'L2 复盘';
+  document.getElementById('fsScoreLabel').innerHTML = `多空 <b class="${score>=60?'c-red':score<=40?'c-green':'c-yellow'}">${score}</b>`;
 
-  document.getElementById('fsScoreLabel').innerHTML = `多空力度 <b class="${score>=60?'c-red':score<=40?'c-green':'c-yellow'}">${score}/100</b>`;
-  const banner = document.getElementById('fsDiagBanner');
-  banner.style.borderLeftColor = borderCol;
+  const setEl = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; };
+  setEl('qNow', `<span class="${pCls}">${(p/100).toFixed(2)}</span>`);
+  setEl('qOpen', `<span class="${openP>pre?'c-red':openP<pre?'c-green':'c-white'}">${(openP/100).toFixed(2)}</span>`);
+  setEl('qChg', `<span class="${pCls}">${chg>=0?'+':''}${chg.toFixed(2)}</span>`);
+  setEl('qHigh', (hi/100).toFixed(2));
+  setEl('qPct', `<span class="${pCls}">${pct>=0?'+':''}${pct.toFixed(2)}%</span>`);
+  setEl('qLow', (lo/100).toFixed(2));
+  setEl('qPre', (pre/100).toFixed(2));
+  setEl('qVwap', (vwap/100).toFixed(2));
+  setEl('qAmp', amp.toFixed(2) + '%');
+  setEl('qUp', Store.limitUpCents > 0 ? (Store.limitUpCents/100).toFixed(2) : '--');
+  setEl('qDn', Store.limitDownCents > 0 ? (Store.limitDownCents/100).toFixed(2) : '--');
+  setEl('qNet30', `<span class="${net30>=0?'c-red':'c-green'}">${net30>=0?'+':''}${fmtWan(net30)}</span>`);
+  setEl('qBig30', `<span class="${bigNet30>=0?'c-red':'c-green'}">${bigNet30>=0?'+':''}${fmtWan(bigNet30)}</span>`);
+  setEl('qFlash30', fmtSh(wFBC));
+
   const stEl = document.getElementById('fsDiagState');
-  stEl.className = 'diag-state ' + stateCls;
-  stEl.textContent = stateText;
+  stEl.className = stateCls; stEl.textContent = stateText;
   document.getElementById('fsDiagNote').textContent = noteText;
   const mFill = document.getElementById('fsMeterFill');
   mFill.style.width = score + '%';
   mFill.style.background = score >= 60 ? '#ef4444' : score <= 40 ? '#22c55e' : '#facc15';
 
-  document.getElementById('fsKvP').innerHTML = `<span class="${pCls}">${(p/100).toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(2)}%)</span>`;
-  document.getElementById('fsKvVwap').innerHTML = `<span class="c-yellow">${(vwap/100).toFixed(2)}</span> <span class="${vwapDiff>=0?'c-red':'c-green'}">${vwapDiff>=0?'+':''}${vwapDiff.toFixed(2)}%</span>`;
-  document.getElementById('fsKvHL').innerHTML = `<span class="c-red">${(hi/100).toFixed(2)}</span>/<span class="c-green">${(lo/100).toFixed(2)}</span> <span class="c-gray">${amp.toFixed(1)}%</span>`;
-  document.getElementById('fsKvNet30').innerHTML = `<span class="${net30>=0?'c-red':'c-green'}">${net30>=0?'+':''}${fmtWan(net30)}</span>`;
-  document.getElementById('fsKvBig30').innerHTML = `<span class="${bigNet30>=0?'c-red':'c-green'}">${bigNet30>=0?'+':''}${fmtWan(bigNet30)}</span>`;
-  document.getElementById('fsKvFlash30').innerHTML = `<span class="c-yellow">${fmtSh(wFBC)}</span>`;
+  // ===== Middle Column: Live 10-Level Orderbook + Ask1/Bid1 Queue (recent 30s active orders) =====
+  const askMap = new Map(); // priceCents -> {vol, queue:[]}
+  const bidMap = new Map();
+  const sRow = SecIdx.firstRow[winStartK];
+  const eRow = SecIdx.lastRow[k];
+  for (let i = sRow; i < eRow; i++) {
+    const pc = Store.priceCents[i];
+    if (pc === 0) continue;
+    const v = Store.volHands[i];
+    const fc = Store.flagCode[i];
+    if (fc === 1) { // 2S limit sell
+      if (pc >= p) {
+        let o = askMap.get(pc);
+        if (!o) { o = { vol: 0, q: [] }; askMap.set(pc, o); }
+        o.vol += v;
+        if (Store.cancelKind[i] === 0 && o.q.length < 40) o.q.push(v);
+      }
+    } else if (fc === 0) { // 2B limit buy
+      if (pc <= p) {
+        let o = bidMap.get(pc);
+        if (!o) { o = { vol: 0, q: [] }; bidMap.set(pc, o); }
+        o.vol += v;
+        if (Store.cancelKind[i] === 0 && o.q.length < 40) o.q.push(v);
+      }
+    } else if (fc === 7) { // SC cancel sell
+      const o = askMap.get(pc);
+      if (o) o.vol = Math.max(0, o.vol - v);
+    } else if (fc === 6) { // BC cancel buy
+      const o = bidMap.get(pc);
+      if (o) o.vol = Math.max(0, o.vol - v);
+    }
+  }
 
-  // Turning points list (in blind mode, only show <= k)
+  const askLevels = Array.from(askMap.entries()).filter(([, o]) => o.vol > 0).sort((a, b) => a[0] - b[0]).slice(0, 10);
+  const bidLevels = Array.from(bidMap.entries()).filter(([, o]) => o.vol > 0).sort((a, b) => b[0] - a[0]).slice(0, 10);
+  const cnNums = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+  let askHTML = '';
+  for (let i = 9; i >= 0; i--) {
+    const lv = askLevels[i];
+    if (lv) {
+      const pc = lv[0], col = pc > pre ? 'c-red' : pc < pre ? 'c-green' : 'c-white';
+      askHTML += `<div class="ob-row"><span class="ob-lbl">卖${cnNums[i]}</span><span class="ob-p ${col}">${(pc/100).toFixed(2)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
+    } else {
+      askHTML += `<div class="ob-row"><span class="ob-lbl">卖${cnNums[i]}</span><span class="ob-p c-gray">--</span><span class="ob-v c-gray">--</span></div>`;
+    }
+  }
+  document.getElementById('obAsks').innerHTML = askHTML;
+
+  let bidHTML = '';
+  for (let i = 0; i < 10; i++) {
+    const lv = bidLevels[i];
+    if (lv) {
+      const pc = lv[0], col = pc > pre ? 'c-red' : pc < pre ? 'c-green' : 'c-white';
+      bidHTML += `<div class="ob-row"><span class="ob-lbl">买${cnNums[i]}</span><span class="ob-p ${col}">${(pc/100).toFixed(2)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
+    } else {
+      bidHTML += `<div class="ob-row"><span class="ob-lbl">买${cnNums[i]}</span><span class="ob-p c-gray">--</span><span class="ob-v c-gray">--</span></div>`;
+    }
+  }
+  document.getElementById('obBids').innerHTML = bidHTML;
+
+  let totAskV = 0, totAskW = 0, totBidV = 0, totBidW = 0;
+  for (const [pc, o] of askLevels) { totAskV += o.vol; totAskW += pc * o.vol; }
+  for (const [pc, o] of bidLevels) { totBidV += o.vol; totBidW += pc * o.vol; }
+  const askAvg = totAskV > 0 ? (totAskW / totAskV / 100).toFixed(2) : '--';
+  const bidAvg = totBidV > 0 ? (totBidW / totBidV / 100).toFixed(2) : '--';
+  document.getElementById('obSummary').innerHTML =
+    `<div class="ob-sum"><span class="c-gray">卖均 <b class="c-red">${askAvg}</b></span><span class="c-gray">总卖 <b class="c-yellow">${totAskV}</b></span></div>` +
+    `<div class="ob-sum"><span class="c-gray">买均 <b class="c-green">${bidAvg}</b></span><span class="c-gray">总买 <b class="c-yellow">${totBidV}</b></span></div>`;
+
+  // Ask1 & Bid1 5-column queue matrix
+  const a1 = askLevels[0];
+  document.getElementById('qAsk1P').textContent = a1 ? (a1[0]/100).toFixed(2) : '--';
+  document.getElementById('qAsk1Info').textContent = a1 && a1[1].q.length > 0 ? `${(a1[1].vol/a1[1].q.length).toFixed(1)}/笔 ${a1[1].q.length}笔` : '--';
+  document.getElementById('qAsk1Grid').innerHTML = a1 ? a1[1].q.slice(0, 35).map((v) => `<span class="${v>=50?'c-cyan':'c-yellow'}">${v}</span>`).join('') : '';
+
+  const b1 = bidLevels[0];
+  document.getElementById('qBid1P').textContent = b1 ? (b1[0]/100).toFixed(2) : '--';
+  document.getElementById('qBid1Info').textContent = b1 && b1[1].q.length > 0 ? `${(b1[1].vol/b1[1].q.length).toFixed(1)}/笔 ${b1[1].q.length}笔` : '--';
+  document.getElementById('qBid1Grid').innerHTML = b1 ? b1[1].q.slice(0, 35).map((v) => `<span class="${v>=50?'c-cyan':'c-yellow'}">${v}</span>`).join('') : '';
+
+  // ===== Right Bottom: Live Tick Feed (latest 24 ticks up to curK) =====
+  const tickEnd = SecIdx.lastRow[k];
+  const tickStart = Math.max(0, tickEnd - 24);
+  let ltHTML = '';
+  for (let i = tickEnd - 1; i >= tickStart; i--) {
+    const pc = Store.priceCents[i];
+    const pCol = pc > pre ? 'c-red' : pc < pre ? 'c-green' : 'c-white';
+    const fc = Store.flagCode[i];
+    const fCol = (fc === 0 || fc === 2 || fc === 4) ? 'c-red' : (fc === 1 || fc === 3 || fc === 5) ? 'c-green' : 'c-gray';
+    const v = Store.volHands[i];
+    const vCol = v >= 500 ? 'c-purple' : v >= 50 ? 'c-cyan' : 'c-yellow';
+    ltHTML += `<div class="lt-row">` +
+      `<span class="c-gray">${fmtTimeSec(Store.timeSec[i])}</span>` +
+      `<span class="${pCol}" style="text-align:right;font-weight:600">${pc>0?(pc/100).toFixed(2):'市价'}</span>` +
+      `<span class="${vCol}" style="text-align:right;padding-right:6px;font-weight:600">${v}</span>` +
+      `<span class="${fCol}" style="font-weight:700">${FLAG_DISP[fc]}</span></div>`;
+  }
+  document.getElementById('fsLiveTicks').innerHTML = ltHTML;
+
+  // Turning points list
   const blind = document.getElementById('chkBlindMode').checked;
   const nodes = blind ? SecIdx.turningPoints.filter((x) => x.secIdx <= k) : SecIdx.turningPoints;
-  document.getElementById('fsNodeCount').textContent = `${nodes.length} 个`;
+  document.getElementById('fsNodeCount').textContent = nodes.length;
   document.getElementById('fsNodeList').innerHTML = nodes.map((nd) =>
     `<div class="tp-node" style="border-left-color:${nd.color}" data-secidx="${nd.secIdx}">` +
     `<div><div style="font-weight:700;color:#eee">${nd.label}</div><div class="c-gray" style="font-size:10px">${nd.detail}</div></div>` +
