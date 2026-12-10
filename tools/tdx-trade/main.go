@@ -755,6 +755,23 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 		fmt.Printf("%s\n(%dms)\n", string(raw), time.Since(t0).Milliseconds())
 		return nil
 
+	case "ready", "prepare", "就绪":
+		t0 := time.Now()
+		fmt.Println("1/3 正在自动登录/解锁全部券商...")
+		lres, err := c.Call(ctx, "trade.auth.login_all", map[string]any{}, 55*time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Println("2/3 正在左右分屏置顶窗口...")
+		tres, _ := c.Call(ctx, "trade.layout.tile", map[string]any{}, 10*time.Second)
+		fmt.Println("3/3 正在核对在线状态...")
+		gtja, _ := c.Call(ctx, "trade.gtja.health", map[string]any{}, 10*time.Second)
+		gs, _ := c.Call(ctx, "trade.gs.health", map[string]any{}, 10*time.Second)
+		out := map[string]any{"login": lres, "tile": tres, "gtja_online": gtja["online"], "gs_online": gs["online"]}
+		raw, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Printf("%s\n总耗时: %dms\n", string(raw), time.Since(t0).Milliseconds())
+		return nil
+
 	case "passwd", "password", "改密":
 		if len(rest) < 2 {
 			return fmt.Errorf("usage: passwd <gtja|gs> <新密码>")
@@ -1093,6 +1110,28 @@ func handleRPC(ctx context.Context, c *Client, req rpcRequest) map[string]any {
 			return map[string]any{"ok": false, "err": err.Error()}
 		}
 		return r
+
+	case "ready":
+		lres, err := c.Call(ctx, "trade.auth.login_all", map[string]any{}, 55*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		tres, _ := c.Call(ctx, "trade.layout.tile", map[string]any{}, 10*time.Second)
+		gtja, _ := c.Call(ctx, "trade.gtja.health", map[string]any{}, 10*time.Second)
+		gs, _ := c.Call(ctx, "trade.gs.health", map[string]any{}, 10*time.Second)
+		allOK := false
+		if g1, _ := gtja["online"].(bool); g1 {
+			if g2, _ := gs["online"].(bool); g2 {
+				allOK = true
+			}
+		}
+		return map[string]any{
+			"ok":    allOK,
+			"login": lres,
+			"tile":  tres,
+			"gtja":  gtja,
+			"gs":    gs,
+		}
 
 	case "passwd":
 		r, err := c.Call(ctx, "trade.auth.set", map[string]any{

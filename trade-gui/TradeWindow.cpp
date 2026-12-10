@@ -95,6 +95,11 @@ void TradeWindow::setupUi() {
 
     auto *toolRow = new QHBoxLayout;
     toolRow->setSpacing(8);
+    auto *btnReady = new QPushButton("⚡ 一键全部就绪");
+    btnReady->setObjectName("readyBtn");
+    btnReady->setCursor(Qt::PointingHandCursor);
+    toolRow->addWidget(btnReady);
+
     auto *btnDoctor = new QPushButton("体检 (⌘R)");
     auto *btnLogin = new QPushButton("一键登录");
     auto *btnTile = new QPushButton("左右分屏");
@@ -109,6 +114,10 @@ void TradeWindow::setupUi() {
     topLay->addLayout(toolRow);
     root->addWidget(topCard);
 
+    connect(btnReady, &QPushButton::clicked, this, [this]() {
+        setBusy(true, "正在拉起登录并分屏置顶全部券商...");
+        sendRpc({{"op", "ready"}});
+    });
     connect(btnDoctor, &QPushButton::clicked, this, &TradeWindow::onDoctorClicked);
     connect(btnLogin, &QPushButton::clicked, this, &TradeWindow::onLoginClicked);
     connect(btnTile, &QPushButton::clicked, this, &TradeWindow::onTileClicked);
@@ -370,6 +379,11 @@ void TradeWindow::applyDarkTheme() {
         QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus {
             border-color: #38bdf8;
         }
+        QPushButton#readyBtn {
+            background-color: #059669; border: 1px solid #10b981;
+            border-radius: 6px; padding: 5px 14px; color: #ffffff; font-weight: 700;
+        }
+        QPushButton#readyBtn:hover { background-color: #10b981; }
         QPushButton#toolBtn, QPushButton#qtyBtn {
             background-color: #1e293b;
             border: 1px solid #334155;
@@ -604,6 +618,26 @@ void TradeWindow::handleRpcResponse(const QJsonObject &obj) {
     if (op == "funds") {
         QString jsonStr = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         appendLog(QString("<span style='color:#38bdf8'>[资金缓存 %1ms]</span> %2").arg(ms).arg(jsonStr.left(260).toHtmlEscaped()));
+        return;
+    }
+
+    if (op == "ready") {
+        QJsonObject gtja = obj["gtja"].toObject();
+        QJsonObject gs = obj["gs"].toObject();
+        bool gtjaOn = gtja["online"].toBool();
+        bool gsOn = gs["online"].toBool();
+        gtjaBadge_->setText(gtjaOn ? "国泰海通: 在线" : "国泰海通: 离线");
+        gtjaBadge_->setObjectName(gtjaOn ? "badgeOk" : "badgeErr");
+        gtjaBadge_->style()->polish(gtjaBadge_);
+        gsBadge_->setText(gsOn ? "国盛睿: 在线" : "国盛睿: 离线");
+        gsBadge_->setObjectName(gsOn ? "badgeOk" : "badgeErr");
+        gsBadge_->style()->polish(gsBadge_);
+        QString color = ok ? "#4ade80" : "#fbbf24";
+        appendLog(QString("<b style='color:%1'>[一键全部就绪 %2ms]</b> 国泰=%3 | 国盛=%4 (已登录并左右分屏)")
+                      .arg(color)
+                      .arg(ms)
+                      .arg(gtjaOn ? "在线" : "离线")
+                      .arg(gsOn ? "在线" : "离线"));
         return;
     }
 
