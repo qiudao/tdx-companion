@@ -828,6 +828,10 @@ func main() {
 	defer c.Close()
 
 	if len(os.Args) > 1 {
+		if os.Args[1] == "--rpc" {
+			runRPC(ctx, c)
+			return
+		}
 		if err := runCommand(ctx, c, os.Args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
@@ -859,5 +863,262 @@ func main() {
 		if err := runCommand(ctx, c, fields); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
+	}
+}
+
+type rpcRequest struct {
+	ID          string   `json:"id"`
+	Op          string   `json:"op"`
+	Query       string   `json:"query,omitempty"`
+	Side        string   `json:"side,omitempty"`
+	Code        string   `json:"code,omitempty"`
+	PriceArg    string   `json:"price_arg,omitempty"`
+	Price       float64  `json:"price,omitempty"`
+	Qty         int      `json:"qty,omitempty"`
+	Brokers     []string `json:"brokers,omitempty"`
+	Scope       string   `json:"scope,omitempty"`
+	PrefillOnly bool     `json:"prefill_only,omitempty"`
+	NoDialog    bool     `json:"no_dialog,omitempty"`
+	Broker      string   `json:"broker,omitempty"`
+	Password    string   `json:"password,omitempty"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+	Time        string   `json:"time,omitempty"`
+}
+
+func emitRPC(v map[string]any) {
+	b, _ := json.Marshal(v)
+	fmt.Println(string(b))
+}
+
+func runRPC(ctx context.Context, c *Client) {
+	// Pre-connect WSS in background so GUI starts instantly
+	go func() {
+		_ = c.Connect(ctx)
+	}()
+	emitRPC(map[string]any{"type": "ready", "server": c.server, "agent": c.agent})
+
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req rpcRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			emitRPC(map[string]any{"id": "", "ok": false, "err": "bad json: " + err.Error()})
+			continue
+		}
+		t0 := time.Now()
+		res := handleRPC(ctx, c, req)
+		res["id"] = req.ID
+		res["op"] = req.Op
+		res["total_ms"] = time.Since(t0).Milliseconds()
+		emitRPC(res)
+	}
+}
+
+func handleRPC(ctx context.Context, c *Client, req rpcRequest) map[string]any {
+	switch req.Op {
+	case "quote":
+		q, err := fetchQuote(req.Query)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return map[string]any{"ok": true, "quote": q}
+
+	case "order":
+		brokers := req.Brokers
+		if len(brokers) == 0 {
+			brokers = []string{"gtja", "guosheng"}
+		}
+		if req.Qty <= 0 || req.Qty%100 != 0 {
+			return map[string]any{"ok": false, "err": "股数必须是 100 的正整数倍"}
+		}
+		query := req.Code
+		if query == "" {
+			query = req.Query
+		}
+		price := req.Price
+		var quote *Quote
+		fromCache := false
+		if price <= 0 {
+			var err error
+			quote, fromCache, err = getQuoteForOrder(query, req.PriceArg)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			p, _, err := parsePriceArg(req.PriceArg, quote)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			price = p
+		} else {
+			if cq := lookupCachedQuote(query); cq != nil {
+				quote = cq
+				fromCache = true
+			} else if isSixDigits(query) {
+				quote = &Quote{Code: query, Name: query}
+			} else {
+				var err error
+				quote, err = fetchQuote(query)
+				if err != nil {
+					return map[string]any{"ok": false, "err": err.Error()}
+				}
+			}
+		}
+
+		if len(brokers) > 1 {
+			r, err := c.Call(ctx, "trade.batch.order", map[string]any{
+				"brokers":        brokers,
+				"side":           req.Side,
+				"code":           quote.Code,
+				"price":          price,
+				"qty":            req.Qty,
+				"confirm":        !req.PrefillOnly,
+				"confirm_dialog": !req.PrefillOnly && !req.NoDialog,
+				"prefill_only":   req.PrefillOnly,
+			}, 25*time.Second)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			r["quote"] = quote
+			r["price"] = price
+			r["qty"] = req.Qty
+			r["from_cache"] = fromCache
+			return r
+		}
+
+		b := brokers[0]
+		action := "trade.gtja.submit"
+		if b == "gtja" && req.PrefillOnly {
+			action = "trade.gtja.prefill"
+		} else if b != "gtja" && req.PrefillOnly {
+			action = "trade.gs.prefill"
+		} else if b != "gtja" {
+			action = "trade.gs.submit"
+		}
+		r, err := c.Call(ctx, action, map[string]any{
+			"side":           req.Side,
+			"code":           quote.Code,
+			"price":          price,
+			"qty":            req.Qty,
+			"confirm":        !req.PrefillOnly,
+			"confirm_dialog": !req.PrefillOnly && !req.NoDialog,
+			"fast":           true,
+		}, 25*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return map[string]any{
+			"ok":         r["ok"],
+			"quote":      quote,
+			"price":      price,
+			"qty":        req.Qty,
+			"from_cache": fromCache,
+			"results":    map[string]any{b: r},
+		}
+
+	case "cancel":
+		brokers := req.Brokers
+		if len(brokers) == 0 {
+			brokers = []string{"gtja", "guosheng"}
+		}
+		scope := req.Scope
+		if scope == "" {
+			scope = "all"
+		}
+		if len(brokers) > 1 {
+			r, err := c.Call(ctx, "trade.batch.cancel", map[string]any{
+				"brokers":        brokers,
+				"scope":          scope,
+				"confirm":        true,
+				"confirm_dialog": !req.NoDialog,
+			}, 20*time.Second)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			return r
+		}
+		b := brokers[0]
+		action := "trade.gtja.cancel"
+		if b != "gtja" {
+			action = "trade.gs.cancel"
+		}
+		r, err := c.Call(ctx, action, map[string]any{
+			"scope":          scope,
+			"confirm":        true,
+			"confirm_dialog": !req.NoDialog,
+		}, 20*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return map[string]any{"ok": r["ok"], "results": map[string]any{b: r}}
+
+	case "funds":
+		r, err := c.Call(ctx, "trade.summary", map[string]any{}, 8*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
+	case "doctor":
+		ping, err := c.Call(ctx, "win.ping", map[string]any{}, 8*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": "vold 不可达: " + err.Error()}
+		}
+		th, _ := c.Call(ctx, "trade.health", map[string]any{}, 8*time.Second)
+		auth, _ := c.Call(ctx, "trade.auth.status", map[string]any{}, 8*time.Second)
+		gtja, _ := c.Call(ctx, "trade.gtja.health", map[string]any{}, 10*time.Second)
+		gs, _ := c.Call(ctx, "trade.gs.health", map[string]any{}, 10*time.Second)
+		return map[string]any{
+			"ok":     true,
+			"ping":   ping,
+			"health": th,
+			"auth":   auth,
+			"gtja":   gtja,
+			"gs":     gs,
+		}
+
+	case "login":
+		r, err := c.Call(ctx, "trade.auth.login_all", map[string]any{}, 50*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
+	case "tile":
+		r, err := c.Call(ctx, "trade.layout.tile", map[string]any{}, 10*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
+	case "passwd":
+		r, err := c.Call(ctx, "trade.auth.set", map[string]any{
+			"broker":   req.Broker,
+			"password": req.Password,
+		}, 10*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
+	case "autologin":
+		payload := map[string]any{}
+		if req.Enabled != nil {
+			payload["enabled"] = *req.Enabled
+		}
+		if req.Time != "" {
+			payload["time"] = req.Time
+		}
+		r, err := c.Call(ctx, "trade.auth.config", payload, 10*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
+	default:
+		return map[string]any{"ok": false, "err": "unknown rpc op: " + req.Op}
 	}
 }
