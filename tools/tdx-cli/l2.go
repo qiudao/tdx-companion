@@ -1,0 +1,284 @@
+package main
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func findRunningWindowsVM() string {
+	out, err := exec.Command("/usr/local/bin/prlctl", "list", "-a", "-f").Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, "running") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 4 {
+			name := strings.Join(fields[3:], " ")
+			if strings.Contains(strings.ToLower(name), "win") {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+type L2SummaryResp struct {
+	OK         bool   `json:"ok"`
+	Err        string `json:"err"`
+	Stock      string `json:"stock"`
+	Title      string `json:"title"`
+	MemAddr    string `json:"mem_addr"`
+	TotalInMem int    `json:"total_in_mem"`
+	ScanMs     int64  `json:"scan_ms"`
+	Returned   int    `json:"returned"`
+	Summary    struct {
+		TotalCount   int     `json:"total_count"`
+		FirstTime    string  `json:"first_time"`
+		LastTime     string  `json:"last_time"`
+		BuyCount     int     `json:"buy_count"`
+		SellCount    int     `json:"sell_count"`
+		BuyCancel    int     `json:"buy_cancel_count"`
+		SellCancel   int     `json:"sell_cancel_count"`
+		BuyShares    uint64  `json:"buy_shares"`
+		SellShares   uint64  `json:"sell_shares"`
+		BuyCancelSh  uint64  `json:"buy_cancel_shares"`
+		SellCancelSh uint64  `json:"sell_cancel_shares"`
+		BuyAmount    float64 `json:"buy_amount"`
+		SellAmount   float64 `json:"sell_amount"`
+	} `json:"summary"`
+	Orders []struct {
+		Idx         int     `json:"idx"`
+		Time        string  `json:"time"`
+		Price       float64 `json:"price"`
+		VolHands    uint32  `json:"vol_hands"`
+		OddShares   uint8   `json:"odd_shares"`
+		TotalShares uint64  `json:"total_shares"`
+		Flag        string  `json:"flag"`
+		Side        string  `json:"side"`
+		OrderType   string  `json:"order_type"`
+		CancelTag   string  `json:"cancel_tag"`
+		CancelSec   uint16  `json:"cancel_sec"`
+		Seq         uint32  `json:"seq"`
+	} `json:"orders"`
+}
+
+func cmdL2(c *Client, args []string) error {
+	fs := flag.NewFlagSet("l2", flag.ContinueOnError)
+	outPath := fs.String("out", "", "导出完整 CSV 文件路径（如 /tmp/000158_l2.csv）")
+	start := fs.String("start", "", "起始时间 HH:MM:SS（可选）")
+	end := fs.String("end", "", "截止时间 HH:MM:SS（可选）")
+	limit := fs.Int("limit", 0, "最多输出条数（默认：CSV 全量，终端预览 30 条）")
+	asJSON := fs.Bool("json", false, "JSON 格式输出")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	t0 := time.Now()
+	q := url.Values{}
+	if strings.TrimSpace(*start) != "" {
+		q.Set("start", strings.TrimSpace(*start))
+	}
+	if strings.TrimSpace(*end) != "" {
+		q.Set("end", strings.TrimSpace(*end))
+	}
+
+	httpClient := &http.Client{Timeout: 60 * time.Second}
+
+	// CSV export mode
+	if strings.TrimSpace(*outPath) != "" {
+		q.Set("format", "csv")
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		// Fast path on Parallels: save .csv.gz on Windows disk, pull via prlctl stdout (~8MB/s vs ~60KB/s VirtIO TCP)
+		if vmName := findRunningWindowsVM(); vmName != "" {
+			winTmp := `C:\Windows\Temp\tdx_l2_export.csv.gz`
+			q.Set("save", winTmp)
+			endpoint := c.BaseURL + "/data/l2-orders?" + q.Encode()
+			resp, err := httpClient.Get(endpoint)
+			if err != nil {
+				return err
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return err
+			}
+			if resp.StatusCode != 200 {
+				return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			}
+			var saveRes struct {
+				OK         bool   `json:"ok"`
+				Err        string `json:"err"`
+				Stock      string `json:"stock"`
+				TotalInMem int    `json:"total_in_mem"`
+				Written    int    `json:"written"`
+				Bytes      int64  `json:"bytes"`
+				ScanMs     int64  `json:"scan_ms"`
+				WriteMs    int64  `json:"write_ms"`
+			}
+			if err := json.Unmarshal(body, &saveRes); err != nil {
+				return err
+			}
+			if !saveRes.OK {
+				return fmt.Errorf("%s", saveRes.Err)
+			}
+
+			psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
+			cmd := exec.Command("/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			var reader io.Reader = stdout
+			var gz *gzip.Reader
+			if !strings.HasSuffix(strings.ToLower(*outPath), ".gz") {
+				gz, err = gzip.NewReader(stdout)
+				if err != nil {
+					_ = cmd.Wait()
+					return err
+				}
+				reader = gz
+			}
+			f, err := os.Create(*outPath)
+			if err != nil {
+				_ = cmd.Wait()
+				return err
+			}
+			n, copyErr := io.Copy(f, reader)
+			if gz != nil {
+				_ = gz.Close()
+			}
+			closeErr := f.Close()
+			waitErr := cmd.Wait()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			if waitErr != nil {
+				return waitErr
+			}
+			fmt.Printf("已导出 %s L2 逐笔委托 -> %s (%d 笔, %.2f MB | 扫描=%dms 写盘=%dms 总耗时=%v)\n",
+				saveRes.Stock, *outPath, saveRes.Written, float64(n)/(1024*1024),
+				saveRes.ScanMs, saveRes.WriteMs, time.Since(t0).Round(time.Millisecond))
+			return nil
+		}
+
+		endpoint := c.BaseURL + "/data/l2-orders?" + q.Encode()
+		req, err := http.NewRequest("GET", endpoint, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			body, _ := io.ReadAll(resp.Body)
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var reader io.Reader = resp.Body
+		if strings.Contains(resp.Header.Get("Content-Encoding"), "gzip") {
+			gz, err := gzip.NewReader(resp.Body)
+			if err != nil {
+				return err
+			}
+			defer gz.Close()
+			reader = gz
+		}
+		f, err := os.Create(*outPath)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(f, reader)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		fmt.Printf("已导出 %s L2 逐笔委托 -> %s (%.2f MB, 内存总笔数=%s, 扫描=%sms, 总耗时=%v)\n",
+			resp.Header.Get("X-Tdx-Stock"), *outPath, float64(n)/(1024*1024),
+			resp.Header.Get("X-Tdx-Total"), resp.Header.Get("X-Tdx-Scan-Ms"), time.Since(t0).Round(time.Millisecond))
+		return nil
+	}
+
+	// Summary / preview mode
+	q.Set("format", "json")
+	if *start == "" && *end == "" && *limit == 0 {
+		q.Set("summary", "1")
+	} else {
+		lim := *limit
+		if lim == 0 {
+			lim = 30
+		}
+		q.Set("limit", strconv.Itoa(lim))
+	}
+
+	endpoint := c.BaseURL + "/data/l2-orders?" + q.Encode()
+	resp, err := httpClient.Get(endpoint)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(body))
+		return nil
+	}
+
+	var res L2SummaryResp
+	if err := json.Unmarshal(body, &res); err != nil {
+		return fmt.Errorf("解析响应失败: %w (%s)", err, string(body))
+	}
+	if !res.OK {
+		return fmt.Errorf("%s", res.Err)
+	}
+	s := res.Summary
+	fmt.Printf("股票: %s | 内存地址: %s | 扫描耗时: %dms\n", res.Stock, res.MemAddr, res.ScanMs)
+	fmt.Printf("时间范围: %s ~ %s | 命中笔数: %d (内存总计: %d)\n", s.FirstTime, s.LastTime, s.TotalCount, res.TotalInMem)
+	fmt.Printf("  委买: %7d 笔 | %10.2f 万股 | %9.2f 亿元\n", s.BuyCount, float64(s.BuyShares)/10000.0, s.BuyAmount/1e8)
+	fmt.Printf("  委卖: %7d 笔 | %10.2f 万股 | %9.2f 亿元\n", s.SellCount, float64(s.SellShares)/10000.0, s.SellAmount/1e8)
+	fmt.Printf("  买撤: %7d 笔 | %10.2f 万股\n", s.BuyCancel, float64(s.BuyCancelSh)/10000.0)
+	fmt.Printf("  卖撤: %7d 笔 | %10.2f 万股\n", s.SellCancel, float64(s.SellCancelSh)/10000.0)
+
+	if len(res.Orders) > 0 {
+		fmt.Printf("\n明细预览 (前 %d / %d 笔):\n", len(res.Orders), s.TotalCount)
+		fmt.Printf("%-8s %-8s %8s %8s %-4s %-6s %s\n", "序号", "时间", "价格", "手数", "标志", "撤单", "交易所Seq")
+		for _, o := range res.Orders {
+			volStr := fmt.Sprintf("%d", o.VolHands)
+			if o.OddShares > 0 {
+				volStr = fmt.Sprintf("%d+%d股", o.VolHands, o.OddShares)
+			}
+			fmt.Printf("%-8d %-8s %8.2f %8s %-4s %-6s %d\n",
+				o.Idx, o.Time, o.Price, volStr, o.Flag, o.CancelTag, o.Seq)
+		}
+	} else {
+		fmt.Println("\n提示: 加 --out /tmp/l2.csv 可一键导出全量 CSV，或加 --start 10:42:00 --end 10:42:01 查看指定时段明细。")
+	}
+	return nil
+}

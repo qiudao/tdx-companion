@@ -1,0 +1,605 @@
+//go:build windows
+
+package main
+
+import (
+	"bufio"
+	"compress/gzip"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var (
+	kernel32L2                 = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcessL2          = kernel32L2.NewProc("OpenProcess")
+	procCloseHandleL2          = kernel32L2.NewProc("CloseHandle")
+	procVirtualQueryExL2       = kernel32L2.NewProc("VirtualQueryEx")
+	procReadProcessMemoryL2    = kernel32L2.NewProc("ReadProcessMemory")
+	procGetWindowThreadProcID  = user32.NewProc("GetWindowThreadProcessId")
+)
+
+type l2MemoryBasicInfo struct {
+	BaseAddress       uintptr
+	AllocationBase    uintptr
+	AllocationProtect uint32
+	PartitionId       uint16
+	_                 uint16
+	RegionSize        uintptr
+	State             uint32
+	Protect           uint32
+	Type              uint32
+	_                 uint32
+}
+
+type L2Order struct {
+	Idx         int     `json:"idx"`
+	Time        string  `json:"time"`
+	TimeSec     uint16  `json:"time_sec"`
+	Price       float64 `json:"price"`
+	VolHands    uint32  `json:"vol_hands"`
+	OddShares   uint8   `json:"odd_shares,omitempty"`
+	TotalShares uint64  `json:"total_shares"`
+	Flag        string  `json:"flag"`
+	Side        string  `json:"side"`
+	OrderType   string  `json:"order_type"`
+	CancelTag   string  `json:"cancel_tag,omitempty"`
+	CancelSec   uint16  `json:"cancel_sec,omitempty"`
+	Seq         uint32  `json:"seq"`
+}
+
+type L2OrderSummary struct {
+	TotalCount   int     `json:"total_count"`
+	FirstTime    string  `json:"first_time"`
+	LastTime     string  `json:"last_time"`
+	BuyCount     int     `json:"buy_count"`
+	SellCount    int     `json:"sell_count"`
+	BuyCancel    int     `json:"buy_cancel_count"`
+	SellCancel   int     `json:"sell_cancel_count"`
+	BuyShares    uint64  `json:"buy_shares"`
+	SellShares   uint64  `json:"sell_shares"`
+	BuyCancelSh  uint64  `json:"buy_cancel_shares"`
+	SellCancelSh uint64  `json:"sell_cancel_shares"`
+	BuyAmount    float64 `json:"buy_amount"`
+	SellAmount   float64 `json:"sell_amount"`
+}
+
+func isValidL2Flag(b0, b1 byte) bool {
+	switch {
+	case (b0 == '2' || b0 == '1' || b0 == 'U' || b0 == '3' || b0 == '4' || b0 == '5') && (b1 == 'B' || b1 == 'S'):
+		return true
+	case (b0 == 'B' || b0 == 'S') && b1 == 'C':
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidL2Rec(b []byte) bool {
+	if b[11] != 0 || b[8] > 99 {
+		return false
+	}
+	b0, b1 := b[9], b[10]
+	if !isValidL2Flag(b0, b1) {
+		return false
+	}
+	p := binary.LittleEndian.Uint32(b[0:4])
+	if b0 == '2' || b1 == 'C' {
+		if p == 0 || p > 50000000 {
+			return false
+		}
+	} else {
+		if p > 50000000 {
+			return false
+		}
+	}
+	v := binary.LittleEndian.Uint32(b[4:8])
+	if (v == 0 && b[8] == 0) || v > 50000000 {
+		return false
+	}
+	t := binary.LittleEndian.Uint16(b[18:20])
+	if t < 11700 || t > 33000 { // 09:15:00 .. 15:10:00
+		return false
+	}
+	return true
+}
+
+// isSoftL2Rec allows exotic order flags (e.g. special auction/market flags)
+// when bridging across a single record inside an already-verified L2 array.
+func isSoftL2Rec(b []byte) bool {
+	if b[11] != 0 {
+		return false
+	}
+	t := binary.LittleEndian.Uint16(b[18:20])
+	return t >= 11700 && t <= 33000
+}
+
+func fmtL2Time(t uint16) string {
+	sec := int(t) + 6*3600
+	return fmt.Sprintf("%02d:%02d:%02d", sec/3600, (sec%3600)/60, sec%60)
+}
+
+func parseHHMMSS(s string) (uint16, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	sec := 0
+	if len(parts) == 3 {
+		var err3 error
+		sec, err3 = strconv.Atoi(parts[2])
+		if err3 != nil {
+			return 0, false
+		}
+	}
+	if err1 != nil || err2 != nil || h < 6 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59 {
+		return 0, false
+	}
+	return uint16((h-6)*3600 + m*60 + sec), true
+}
+
+func decodeL2Rec(idx int, b []byte) L2Order {
+	price := float64(binary.LittleEndian.Uint32(b[0:4])) / 10000.0
+	vol := binary.LittleEndian.Uint32(b[4:8])
+	odd := b[8]
+	b0, b1 := b[9], b[10]
+	flag := string([]byte{b0, b1})
+	tag := binary.LittleEndian.Uint16(b[12:14])
+	seq := binary.LittleEndian.Uint32(b[14:18])
+	t := binary.LittleEndian.Uint16(b[18:20])
+
+	side := "B"
+	orderType := "limit"
+	if b1 == 'C' {
+		orderType = "cancel"
+		if b0 == 'S' {
+			side = "S"
+		}
+	} else {
+		if b1 == 'S' {
+			side = "S"
+		}
+		switch b0 {
+		case '1':
+			orderType = "market"
+		case 'U':
+			orderType = "best_own"
+		}
+	}
+
+	cancelTag := ""
+	var cancelSec uint16
+	if orderType == "cancel" {
+		if tag > 0 && tag < 30000 {
+			cancelSec = tag
+			cancelTag = fmt.Sprintf("%ds", tag)
+		}
+	} else {
+		switch tag {
+		case 30001:
+			cancelTag = "撤"
+		case 30002:
+			cancelTag = "撤p"
+		}
+	}
+
+	return L2Order{
+		Idx:         idx,
+		Time:        fmtL2Time(t),
+		TimeSec:     t,
+		Price:       price,
+		VolHands:    vol,
+		OddShares:   odd,
+		TotalShares: uint64(vol)*100 + uint64(odd),
+		Flag:        flag,
+		Side:        side,
+		OrderType:   orderType,
+		CancelTag:   cancelTag,
+		CancelSec:   cancelSec,
+		Seq:         seq,
+	}
+}
+
+// scanTdxL2Orders performs a read-only memory scan of tdxw.exe and returns
+// the raw 20-byte packed slice of the largest L2 逐笔委托 array found.
+func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
+	t0 := time.Now()
+	if hwnd == 0 {
+		return nil, 0, 0, fmt.Errorf("tongdaxin window not found")
+	}
+	var pid uint32
+	procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return nil, 0, 0, fmt.Errorf("failed to get tdxw.exe pid")
+	}
+
+	h, _, err := procOpenProcessL2.Call(0x0410, 0, uintptr(pid)) // PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
+	if h == 0 {
+		return nil, 0, 0, fmt.Errorf("OpenProcess(%d) failed: %v", pid, err)
+	}
+	defer procCloseHandleL2.Call(h)
+
+	var bestRaw []byte
+	var bestAddr uintptr
+
+	var addr uintptr
+	for addr < 0x100000000 {
+		var mbi l2MemoryBasicInfo
+		ret, _, _ := procVirtualQueryExL2.Call(h, addr, uintptr(unsafe.Pointer(&mbi)), unsafe.Sizeof(mbi))
+		if ret == 0 {
+			break
+		}
+		next := mbi.BaseAddress + mbi.RegionSize
+		if next <= addr {
+			break
+		}
+		addr = next
+
+		// Only committed, readable, non-guard regions >= 4KB and <= 128MB
+		if mbi.State != 0x1000 || (mbi.Protect&0x101) != 0 || mbi.RegionSize < 4096 || mbi.RegionSize > 128*1024*1024 {
+			continue
+		}
+
+		buf := make([]byte, mbi.RegionSize)
+		var read uintptr
+		ok, _, _ := procReadProcessMemoryL2.Call(h, mbi.BaseAddress, uintptr(unsafe.Pointer(&buf[0])), mbi.RegionSize, uintptr(unsafe.Pointer(&read)))
+		if ok == 0 || read < 4096 {
+			continue
+		}
+		buf = buf[:read]
+
+		for probe := 0; probe+20*12 < len(buf); probe += 2000 {
+			hitOff := -1
+			for align := 0; align < 20; align++ {
+				off := probe + align
+				if !isValidL2Rec(buf[off : off+20]) {
+					continue
+				}
+				allOK := true
+				prevT := binary.LittleEndian.Uint16(buf[off+18 : off+20])
+				for k := 1; k < 10; k++ {
+					rec := buf[off+k*20 : off+(k+1)*20]
+					if !isValidL2Rec(rec) {
+						allOK = false
+						break
+					}
+					curT := binary.LittleEndian.Uint16(rec[18:20])
+					if curT < prevT {
+						allOK = false
+						break
+					}
+					prevT = curT
+				}
+				if allOK {
+					hitOff = off
+					break
+				}
+			}
+			if hitOff < 0 {
+				continue
+			}
+
+			start := hitOff
+			for start >= 20 {
+				prev := buf[start-20 : start]
+				curT := binary.LittleEndian.Uint16(buf[start+18 : start+20])
+				if isValidL2Rec(prev) {
+					prevT := binary.LittleEndian.Uint16(prev[18:20])
+					if prevT > curT+5 {
+						break
+					}
+					start -= 20
+					continue
+				}
+				// Bridge over up to 2 exotic records if the records before them are valid L2 records
+				if isSoftL2Rec(prev) && start >= 80 &&
+					isValidL2Rec(buf[start-40:start-20]) &&
+					isValidL2Rec(buf[start-60:start-40]) {
+					prev2T := binary.LittleEndian.Uint16(buf[start-22 : start-20])
+					if prev2T <= curT+5 {
+						start -= 20
+						continue
+					}
+				}
+				break
+			}
+			end := hitOff + 20
+			for end+20 <= len(buf) {
+				cur := buf[end : end+20]
+				prevT := binary.LittleEndian.Uint16(buf[end-2 : end])
+				if isValidL2Rec(cur) {
+					curT := binary.LittleEndian.Uint16(cur[18:20])
+					if curT+5 < prevT {
+						break
+					}
+					end += 20
+					continue
+				}
+				// Bridge over exotic record if next 2 records are valid L2 records
+				if isSoftL2Rec(cur) && end+60 <= len(buf) &&
+					isValidL2Rec(buf[end+20:end+40]) &&
+					isValidL2Rec(buf[end+40:end+60]) {
+					nextT := binary.LittleEndian.Uint16(buf[end+38 : end+40])
+					if nextT+5 >= prevT {
+						end += 20
+						continue
+					}
+				}
+				break
+			}
+
+			span := end - start
+			if span > len(bestRaw) {
+				bestRaw = make([]byte, span)
+				copy(bestRaw, buf[start:end])
+				bestAddr = mbi.BaseAddress + uintptr(start)
+			}
+			probe = end
+		}
+	}
+
+	if len(bestRaw) == 0 {
+		return nil, 0, time.Since(t0), fmt.Errorf("no L2 order array found in tdxw.exe memory (is 逐笔委托明细 open?)")
+	}
+	return bestRaw, bestAddr, time.Since(t0), nil
+}
+
+func handleL2Orders(w http.ResponseWriter, r *http.Request) {
+	hwnd, title := findTdxWindow()
+	stock := extractStockName(title)
+
+	raw, addr, scanDur, err := scanTdxL2Orders(hwnd)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    false,
+			"stock": stock,
+			"title": title,
+			"err":   err.Error(),
+		})
+		return
+	}
+
+	q := r.URL.Query()
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	if format == "" {
+		format = "json"
+	}
+	startSec, hasStart := parseHHMMSS(q.Get("start"))
+	endSec, hasEnd := parseHHMMSS(q.Get("end"))
+	summaryOnly := q.Get("summary") == "1" || q.Get("summary") == "true"
+
+	limit := -1
+	if ls := strings.TrimSpace(q.Get("limit")); ls != "" {
+		if n, err := strconv.Atoi(ls); err == nil && n >= 0 {
+			limit = n
+		}
+	}
+	if format == "json" && limit < 0 && !summaryOnly {
+		limit = 500
+	}
+
+	totalAll := len(raw) / 20
+
+	if format == "csv" {
+		savePath := strings.TrimSpace(q.Get("save"))
+		if savePath != "" {
+			tWrite := time.Now()
+			f, err := os.Create(savePath)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": err.Error()})
+				return
+			}
+			var out io.Writer = f
+			var gz *gzip.Writer
+			if strings.HasSuffix(strings.ToLower(savePath), ".gz") {
+				gz, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
+				out = gz
+			}
+			bw := bufio.NewWriterSize(out, 512*1024)
+			written := writeL2CSV(bw, raw, totalAll, hasStart, startSec, hasEnd, endSec, limit)
+			_ = bw.Flush()
+			if gz != nil {
+				_ = gz.Close()
+			}
+			_ = f.Close()
+			var fsize int64
+			if st, err := os.Stat(savePath); err == nil {
+				fsize = st.Size()
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"stock":        stock,
+				"title":        title,
+				"total_in_mem": totalAll,
+				"written":      written,
+				"file_path":    savePath,
+				"bytes":        fsize,
+				"scan_ms":      scanDur.Milliseconds(),
+				"write_ms":     time.Since(tWrite).Milliseconds(),
+			})
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("X-Tdx-Stock", stock)
+		w.Header().Set("X-Tdx-Total", strconv.Itoa(totalAll))
+		w.Header().Set("X-Tdx-Scan-Ms", strconv.FormatInt(scanDur.Milliseconds(), 10))
+		var out io.Writer = w
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+			defer gz.Close()
+			out = gz
+		}
+		bw := bufio.NewWriterSize(out, 512*1024)
+		defer bw.Flush()
+		writeL2CSV(bw, raw, totalAll, hasStart, startSec, hasEnd, endSec, limit)
+		return
+	}
+
+	// JSON mode: compute summary over filtered range + return rows (up to limit)
+	var sum L2OrderSummary
+	var rows []L2Order
+	if !summaryOnly {
+		capHint := 500
+		if limit > 0 && limit < 10000 {
+			capHint = limit
+		}
+		rows = make([]L2Order, 0, capHint)
+	}
+
+	for i := 0; i < totalAll; i++ {
+		recBytes := raw[i*20 : (i+1)*20]
+		t := binary.LittleEndian.Uint16(recBytes[18:20])
+		if hasStart && t < startSec {
+			continue
+		}
+		if hasEnd && t > endSec {
+			continue
+		}
+		o := decodeL2Rec(i, recBytes)
+		if sum.TotalCount == 0 {
+			sum.FirstTime = o.Time
+		}
+		sum.LastTime = o.Time
+		sum.TotalCount++
+		switch {
+		case o.OrderType == "cancel" && o.Side == "B":
+			sum.BuyCancel++
+			sum.BuyCancelSh += o.TotalShares
+		case o.OrderType == "cancel" && o.Side == "S":
+			sum.SellCancel++
+			sum.SellCancelSh += o.TotalShares
+		case o.Side == "B":
+			sum.BuyCount++
+			sum.BuyShares += o.TotalShares
+			sum.BuyAmount += o.Price * float64(o.TotalShares)
+		default:
+			sum.SellCount++
+			sum.SellShares += o.TotalShares
+			sum.SellAmount += o.Price * float64(o.TotalShares)
+		}
+		if !summaryOnly && (limit == 0 || len(rows) < limit) {
+			rows = append(rows, o)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	resp := map[string]any{
+		"ok":           true,
+		"stock":        stock,
+		"title":        title,
+		"mem_addr":     fmt.Sprintf("0x%X", addr),
+		"total_in_mem": totalAll,
+		"scan_ms":      scanDur.Milliseconds(),
+		"summary":      sum,
+	}
+	if !summaryOnly {
+		resp["returned"] = len(rows)
+		resp["orders"] = rows
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func writeL2CSV(bw *bufio.Writer, raw []byte, totalAll int, hasStart bool, startSec uint16, hasEnd bool, endSec uint16, limit int) int {
+	_, _ = bw.WriteString("idx,time,price,vol_hands,odd_shares,total_shares,flag,side,order_type,cancel_tag,cancel_sec,seq\n")
+	line := make([]byte, 0, 128)
+	written := 0
+	for i := 0; i < totalAll; i++ {
+		recBytes := raw[i*20 : (i+1)*20]
+		t := binary.LittleEndian.Uint16(recBytes[18:20])
+		if hasStart && t < startSec {
+			continue
+		}
+		if hasEnd && t > endSec {
+			continue
+		}
+		pInt := binary.LittleEndian.Uint32(recBytes[0:4])
+		vol := binary.LittleEndian.Uint32(recBytes[4:8])
+		odd := recBytes[8]
+		b0, b1 := recBytes[9], recBytes[10]
+		tag := binary.LittleEndian.Uint16(recBytes[12:14])
+		seq := binary.LittleEndian.Uint32(recBytes[14:18])
+
+		sec := int(t) + 6*3600
+		hh, mm, ss := sec/3600, (sec%3600)/60, sec%60
+
+		side := byte('B')
+		orderType := "limit"
+		if b1 == 'C' {
+			orderType = "cancel"
+			if b0 == 'S' {
+				side = 'S'
+			}
+		} else {
+			if b1 == 'S' {
+				side = 'S'
+			}
+			if b0 == '1' {
+				orderType = "market"
+			} else if b0 == 'U' {
+				orderType = "best_own"
+			}
+		}
+
+		line = line[:0]
+		line = strconv.AppendInt(line, int64(i), 10)
+		line = append(line, ',',
+			byte('0'+hh/10), byte('0'+hh%10), ':',
+			byte('0'+mm/10), byte('0'+mm%10), ':',
+			byte('0'+ss/10), byte('0'+ss%10), ',')
+		cents := pInt / 100
+		line = strconv.AppendUint(line, uint64(cents/100), 10)
+		line = append(line, '.', byte('0'+(cents/10)%10), byte('0'+cents%10), ',')
+		line = strconv.AppendUint(line, uint64(vol), 10)
+		line = append(line, ',')
+		line = strconv.AppendUint(line, uint64(odd), 10)
+		line = append(line, ',')
+		line = strconv.AppendUint(line, uint64(vol)*100+uint64(odd), 10)
+		line = append(line, ',', b0, b1, ',', side, ',')
+		line = append(line, orderType...)
+		line = append(line, ',')
+		var cancelSec uint16
+		if orderType == "cancel" {
+			if tag > 0 && tag < 30000 {
+				cancelSec = tag
+				line = strconv.AppendUint(line, uint64(tag), 10)
+				line = append(line, 's')
+			}
+		} else if tag == 30001 {
+			line = append(line, "撤"...)
+		} else if tag == 30002 {
+			line = append(line, "撤p"...)
+		}
+		line = append(line, ',')
+		line = strconv.AppendUint(line, uint64(cancelSec), 10)
+		line = append(line, ',')
+		line = strconv.AppendUint(line, uint64(seq), 10)
+		line = append(line, '\n')
+		_, _ = bw.Write(line)
+		written++
+		if limit > 0 && written >= limit {
+			break
+		}
+	}
+	return written
+}

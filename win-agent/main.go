@@ -15,7 +15,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.1.0"
+const agentVersion = "2.2.0"
 
 var startTime = time.Now()
 
@@ -225,6 +225,7 @@ func main() {
 	mux.HandleFunc("/data/bars", handleBars)
 	mux.HandleFunc("/data/cross-section", handleCrossSection)
 	mux.HandleFunc("/data/blocks", handleListBlocks)
+	mux.HandleFunc("/data/l2-orders", handleL2Orders)
 
 	_ = http.ListenAndServe("0.0.0.0:19876", mux)
 }

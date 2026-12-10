@@ -33,6 +33,12 @@ func usage() {
     --interval int  轮询间隔秒数（默认 60）
     --zxg           仅关注自选股
   tdx-cli trade <subcmd>                交易网关 (health|assets|orders|capacity|submit|cancel)
+  tdx-cli l2 [flags]                    直接从通达信内存读取当前股完整 L2 逐笔委托
+    --out path      导出全量 CSV 文件（gzip 传输，秒级导出百万条）
+    --start str     起始时间 HH:MM:SS
+    --end str       截止时间 HH:MM:SS
+    --limit int     最多输出条数
+    --json          JSON 格式输出
 `)
 }
 
@@ -349,6 +355,8 @@ func main() {
 		err = cmdBlk(c, os.Args[2:])
 	case "trade":
 		err = cmdTrade(c, os.Args[2:])
+	case "l2", "l2-orders":
+		err = cmdL2(c, os.Args[2:])
 	default:
 		usage()
 		os.Exit(1)
