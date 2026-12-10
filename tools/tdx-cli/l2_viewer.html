@@ -704,17 +704,24 @@
 <div class="fs-workspace" id="fsWorkspace">
   <div class="fs-left">
     <div class="fs-toolbar">
-      <div style="display:flex;align-items:center;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="tab-group" id="fsModeGroup">
+          <button class="tab-btn active" data-mode="fs">分时</button>
+          <button class="tab-btn" data-mode="1">1分K</button>
+          <button class="tab-btn" data-mode="3">3分K</button>
+          <button class="tab-btn" data-mode="5">5分K</button>
+          <button class="tab-btn" data-mode="15">15分K</button>
+        </div>
         <span id="fsHeadPrice" style="font-size:14px;font-weight:700;">--</span>
         <span id="fsHeadVwap" class="c-yellow">均价 --</span>
-        <span id="fsHeadHover" class="c-cyan">移动鼠标查看十字线 · 点击/拖拽跳转回放</span>
+        <span id="fsHeadHover" class="c-cyan" style="font-size:11px;"></span>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;">
-        <label style="cursor:pointer;color:#facc15;"><input type="checkbox" id="chkBlindMode"> 🙈 盲测模式（隐藏未来走势）</label>
-        <label style="cursor:pointer;color:#aaa;"><input type="checkbox" id="chkShowSigDots" checked> 显示异动标记</label>
-        <select id="fsSubMode" class="sm-input" style="width:118px;">
-          <option value="net">下副图: 累计净委额</option>
-          <option value="seal">下副图: 涨停净封单</option>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <label style="cursor:pointer;color:#facc15;font-size:11px;"><input type="checkbox" id="chkBlindMode"> 🙈 盲测</label>
+        <label style="cursor:pointer;color:#aaa;font-size:11px;"><input type="checkbox" id="chkShowSigDots" checked> 异动点</label>
+        <select id="fsSubMode" class="sm-input" style="width:112px;">
+          <option value="net">副图: 累计净委额</option>
+          <option value="seal">副图: 涨停净封单</option>
         </select>
       </div>
     </div>
@@ -1958,12 +1965,14 @@ async function syncFromTdx() {
 }
 document.getElementById('btnSync').addEventListener('click', syncFromTdx);
 
-// ===== Tab 2: Intraday Time-Sharing Replay & Live Analysis =====
+// ===== Tab 2: Intraday Time-Sharing & 1/3/5/15m K-Line Replay =====
 let activeTab = 'l2';
+let fsMode = 'fs'; // 'fs' | '1' | '3' | '5' | '15'
 const fsCanvas = document.getElementById('fsCanvas');
 const fsCtx = fsCanvas.getContext('2d');
-let fsHoverK = -1;
+let fsHoverX = -1;
 let fsDragging = false;
+let lastRenderedCandles = []; // for K-line click/hover mapping
 
 document.getElementById('mainTabs').addEventListener('click', (e) => {
   const btn = e.target.closest('.tab-btn');
@@ -1982,19 +1991,49 @@ document.getElementById('mainTabs').addEventListener('click', (e) => {
   }
 });
 
+document.getElementById('fsModeGroup').addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-btn');
+  if (!btn) return;
+  fsMode = btn.dataset.mode;
+  document.querySelectorAll('#fsModeGroup .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  fsHoverX = -1;
+  renderIntraday();
+});
+
 document.getElementById('chkBlindMode').addEventListener('change', () => renderIntraday());
 document.getElementById('chkShowSigDots').addEventListener('change', () => renderIntraday());
 document.getElementById('fsSubMode').addEventListener('change', () => renderIntraday());
 window.addEventListener('resize', () => { if (activeTab === 'fs') renderIntraday(); });
 
+// Convert trading second (since 06:00:00) to A-share continuous trading slot [0..14400]
+// 09:30:00 (12600) .. 11:30:00 (19800) => [0 .. 7200]
+// 13:00:00 (25200) .. 15:00:00 (32400) => [7200 .. 14400]
+function secToTradingSlot(t) {
+  if (t <= 12600) return 0;
+  if (t <= 19800) return t - 12600;
+  if (t < 25200) return 7200;
+  if (t <= 32400) return 7200 + (t - 25200);
+  return 14400;
+}
+
+function tradingSlotToSec(slot) {
+  slot = Math.max(0, Math.min(14400, Math.round(slot)));
+  return slot <= 7200 ? (12600 + slot) : (25200 + (slot - 7200));
+}
+
 function renderIntraday() {
   if (activeTab !== 'fs' || SecIdx.n === 0) return;
   const k = Math.max(0, Math.min(SecIdx.n - 1, Player.curSecIdx));
-  drawIntradayChart(k);
+  if (fsMode === 'fs') {
+    drawTongdaxinFS(k);
+  } else {
+    drawTongdaxinKline(k, parseInt(fsMode, 10) || 1);
+  }
   renderIntradayAnalysis(k);
 }
 
-function drawIntradayChart(curK) {
+// ===== Authentic Tongdaxin Intraday (分时图) =====
+function drawTongdaxinFS(curK) {
   const dpr = window.devicePixelRatio || 1;
   const W = fsCanvas.clientWidth || 800;
   const H = fsCanvas.clientHeight || 560;
@@ -2007,198 +2046,459 @@ function drawIntradayChart(curK) {
   ctx.clearRect(0, 0, W, H);
 
   const N = SecIdx.n;
-  if (N < 2) return;
+  if (N < 1) return;
 
   const blind = document.getElementById('chkBlindMode').checked;
   const showSigs = document.getElementById('chkShowSigDots').checked;
   const subMode = document.getElementById('fsSubMode').value;
 
-  const padL = 56, padR = 54, padT = 14, padB = 22;
+  const padL = 58, padR = 56, padT = 14, padB = 22;
   const plotW = W - padL - padR;
   const mainH = Math.floor((H - padT - padB) * 0.58);
-  const midTop = padT + mainH + 14;
-  const midH = Math.floor((H - padT - padB) * 0.18);
-  const botTop = midTop + midH + 14;
+  const midTop = padT + mainH + 12;
+  const midH = Math.floor((H - padT - padB) * 0.19);
+  const botTop = midTop + midH + 12;
   const botH = Math.max(40, H - padB - botTop);
 
-  // Price bounds (symmetric around preClose if available)
+  // Use standard 4-hour Tongdaxin 240-min grid if data spans >= 3 minutes
+  const totalSpanSec = SecIdx.secs[N - 1] - SecIdx.secs[0];
+  const useStdGrid = totalSpanSec >= 180;
+  const xOfIdx = (idx) => useStdGrid
+    ? padL + (secToTradingSlot(SecIdx.secs[idx]) / 14400) * plotW
+    : padL + (N > 1 ? (idx / (N - 1)) * plotW : 0);
+
+  // Symmetric Y-axis around preClose (Tongdaxin style)
   const scanEnd = blind ? curK + 1 : N;
   const pre = Store.preCloseCents || SecIdx.lastPrice[0] || 1000;
   let maxDev = Math.max(10, Math.round(pre * 0.01));
-  const step = Math.max(1, Math.floor(scanEnd / plotW));
-  for (let i = 0; i < scanEnd; i += step) {
+  for (let i = 0; i < scanEnd; i++) {
     const p = SecIdx.lastPrice[i];
     if (p > 0) {
       const d = Math.abs(p - pre);
       if (d > maxDev) maxDev = d;
     }
   }
-  maxDev = Math.ceil(maxDev * 1.08);
+  maxDev = Math.ceil(maxDev * 1.06);
   const minP = pre - maxDev;
   const maxP = pre + maxDev;
-
-  const xOf = (idx) => padL + (idx / (N - 1)) * plotW;
   const yOfP = (p) => padT + mainH - ((p - minP) / (maxP - minP)) * mainH;
 
-  // Background grid lines (Main panel)
+  // Outer red border (Tongdaxin signature)
+  ctx.strokeStyle = '#6b0000';
   ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, plotW, mainH);
+  ctx.strokeRect(padL, midTop, plotW, midH);
+  ctx.strokeRect(padL, botTop, plotW, botH);
+
+  // Horizontal grid lines (8 rows: 4 above preClose, 4 below)
   ctx.font = '11px Menlo, Consolas, monospace';
-  for (let g = 0; g <= 4; g++) {
-    const gy = padT + (mainH / 4) * g;
-    const gp = maxP - ((maxP - minP) / 4) * g;
-    const pct = ((gp - pre) / pre * 100);
-    ctx.strokeStyle = g === 2 ? '#52525b' : '#1c1c20';
-    if (g === 2) ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
-    ctx.setLineDash([]);
-
-    const col = gp > pre + 0.5 ? '#ff3b30' : gp < pre - 0.5 ? '#28d74b' : '#d4d4d4';
-    ctx.fillStyle = col;
-    ctx.textAlign = 'right';
-    ctx.fillText((gp / 100).toFixed(2), padL - 6, gy + 4);
-    ctx.textAlign = 'left';
-    ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(2) + '%', padL + plotW + 6, gy + 4);
+  for (let g = 0; g <= 8; g++) {
+    const gy = padT + (mainH / 8) * g;
+    const gp = maxP - ((maxP - minP) / 8) * g;
+    const pct = (gp - pre) / pre * 100;
+    if (g > 0 && g < 8) {
+      ctx.strokeStyle = g === 4 ? '#7f1d1d' : '#260808';
+      if (g === 4) ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (g % 2 === 0) {
+      const col = g < 4 ? '#ff3b30' : g > 4 ? '#28d74b' : '#ffffff';
+      ctx.fillStyle = col;
+      ctx.textAlign = 'right';
+      ctx.fillText((gp / 100).toFixed(2), padL - 5, gy + 4);
+      ctx.textAlign = 'left';
+      ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(2) + '%', padL + plotW + 5, gy + 4);
+    }
   }
 
-  // Vertical time gridlines (6 evenly spaced ticks)
-  for (let g = 0; g <= 6; g++) {
-    const gi = Math.min(N - 1, Math.round((g / 6) * (N - 1)));
-    const gx = xOf(gi);
-    ctx.strokeStyle = '#18181c';
-    ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, H - padB); ctx.stroke();
-    ctx.fillStyle = '#777';
-    ctx.textAlign = 'center';
-    ctx.fillText(fmtTimeSec(SecIdx.secs[gi]).slice(0, 5), gx, H - 6);
+  // Vertical time gridlines (Tongdaxin 09:30 / 10:00 / 10:30 / 11:00 / 11:30|13:00 / 13:30 / 14:00 / 14:30 / 15:00)
+  if (useStdGrid) {
+    const labels = ['09:30', '10:00', '10:30', '11:00', '11:30/13:00', '13:30', '14:00', '14:30', '15:00'];
+    for (let g = 0; g <= 8; g++) {
+      const gx = padL + (g / 8) * plotW;
+      if (g > 0 && g < 8) {
+        ctx.strokeStyle = g === 4 ? '#7f0000' : '#260808';
+        ctx.lineWidth = g === 4 ? 1.2 : 1;
+        if (g % 2 === 1) ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + mainH);
+        ctx.moveTo(gx, midTop); ctx.lineTo(gx, midTop + midH);
+        ctx.moveTo(gx, botTop); ctx.lineTo(gx, botTop + botH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+      }
+      ctx.fillStyle = '#999';
+      ctx.textAlign = g === 0 ? 'left' : g === 8 ? 'right' : 'center';
+      ctx.fillText(labels[g], gx, H - 6);
+    }
+  } else {
+    for (let g = 0; g <= 4; g++) {
+      const gi = Math.min(N - 1, Math.round((g / 4) * (N - 1)));
+      const gx = xOfIdx(gi);
+      ctx.fillStyle = '#999';
+      ctx.textAlign = g === 0 ? 'left' : g === 4 ? 'right' : 'center';
+      ctx.fillText(fmtTimeSec(SecIdx.secs[gi]), gx, H - 6);
+    }
   }
 
-  // Panel dividers & labels
-  ctx.strokeStyle = '#3f0000';
-  ctx.beginPath();
-  ctx.moveTo(padL, midTop - 6); ctx.lineTo(padL + plotW, midTop - 6);
-  ctx.moveTo(padL, botTop - 6); ctx.lineTo(padL + plotW, botTop - 6);
-  ctx.stroke();
-
-  ctx.fillStyle = '#888';
-  ctx.textAlign = 'left';
-  ctx.fillText('每秒委单强度 (红买/绿卖)', padL + 4, midTop + 10);
-  ctx.fillText(subMode === 'seal' ? '涨停价累计净封单(股)' : '累计委买净额(委买-委卖)', padL + 4, botTop + 10);
-
-  // If NOT blind mode, draw dim future price line as reference
-  const curX = xOf(curK);
+  // Dim future price line (if not blind)
   if (!blind && curK < N - 1) {
     ctx.beginPath();
-    for (let px = Math.floor(curX - padL); px <= plotW; px++) {
-      const i = Math.min(N - 1, Math.floor((px / plotW) * (N - 1)));
-      const y = yOfP(SecIdx.lastPrice[i]);
-      if (px === Math.floor(curX - padL)) ctx.moveTo(padL + px, y); else ctx.lineTo(padL + px, y);
+    const step = Math.max(1, Math.floor((N - curK) / plotW));
+    let started = false;
+    for (let i = curK; i < N; i += step) {
+      const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(161,161,170,0.22)';
+    ctx.lineTo(xOfIdx(N - 1), yOfP(SecIdx.lastPrice[N - 1]));
+    ctx.strokeStyle = 'rgba(180,180,190,0.22)';
     ctx.lineWidth = 1;
     ctx.stroke();
   }
 
-  // Draw VWAP yellow line up to curK
-  const endPx = Math.max(0, Math.floor(curX - padL));
+  // Yellow VWAP line up to curK
+  const stepPast = Math.max(1, Math.floor(curK / plotW));
   ctx.beginPath();
-  for (let px = 0; px <= endPx; px++) {
-    const i = Math.min(curK, Math.floor((px / plotW) * (N - 1)));
-    const y = yOfP(SecIdx.vwapCents[i]);
-    if (px === 0) ctx.moveTo(padL + px, y); else ctx.lineTo(padL + px, y);
+  for (let i = 0; i <= curK; i += stepPast) {
+    const x = xOfIdx(i), y = yOfP(SecIdx.vwapCents[i]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
+  ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.vwapCents[curK]));
   ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 1.3;
   ctx.stroke();
 
-  // Draw Price white line up to curK + subtle fill
+  // White Price line up to curK (authentic Tongdaxin crisp white)
   ctx.beginPath();
-  for (let px = 0; px <= endPx; px++) {
-    const i = Math.min(curK, Math.floor((px / plotW) * (N - 1)));
-    const y = yOfP(SecIdx.lastPrice[i]);
-    if (px === 0) ctx.moveTo(padL + px, y); else ctx.lineTo(padL + px, y);
+  for (let i = 0; i <= curK; i += stepPast) {
+    const x = xOfIdx(i), y = yOfP(SecIdx.lastPrice[i]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
+  ctx.lineTo(xOfIdx(curK), yOfP(SecIdx.lastPrice[curK]));
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  // Middle panel: order intensity bars
-  let maxBarAmt = 1;
-  for (let i = 0; i < scanEnd; i += step) {
-    const a = SecIdx.buyAmt[i] + SecIdx.sellAmt[i];
-    if (a > maxBarAmt) maxBarAmt = a;
+  // Middle panel: 1-minute Tongdaxin volume bars (yellow/red/green)
+  const minBuckets = new Map(); // slotMin (0..240) -> {amt, buy, sell, lastIdx}
+  let maxMinAmt = 1;
+  for (let i = 0; i < scanEnd; i++) {
+    const key = useStdGrid ? Math.floor(secToTradingSlot(SecIdx.secs[i]) / 60) : i;
+    let b = minBuckets.get(key);
+    if (!b) { b = { amt: 0, buy: 0, sell: 0, lastIdx: i }; minBuckets.set(key, b); }
+    b.buy += SecIdx.buyAmt[i];
+    b.sell += SecIdx.sellAmt[i];
+    b.amt = b.buy + b.sell;
+    b.lastIdx = i;
+    if (b.amt > maxMinAmt) maxMinAmt = b.amt;
   }
-  const drawLimitPx = blind ? endPx : plotW;
-  for (let px = 0; px <= drawLimitPx; px++) {
-    const i = Math.min(N - 1, Math.floor((px / plotW) * (N - 1)));
-    const b = SecIdx.buyAmt[i], s = SecIdx.sellAmt[i];
-    const h = Math.min(midH - 12, Math.max(1, Math.sqrt((b + s) / maxBarAmt) * (midH - 12)));
-    const isPast = i <= curK;
-    ctx.fillStyle = isPast ? (b >= s ? '#ef4444' : '#22c55e') : 'rgba(100,100,110,0.22)';
-    ctx.fillRect(padL + px, midTop + midH - h, 1.5, h);
+  const barW = useStdGrid ? Math.max(1.5, (plotW / 240) * 0.72) : Math.max(2, (plotW / Math.max(1, N)) * 0.7);
+  for (const [key, b] of minBuckets.entries()) {
+    const x = useStdGrid ? padL + (key / 240) * plotW : xOfIdx(key);
+    const bh = Math.max(1, (b.amt / maxMinAmt) * (midH - 14));
+    const isPast = b.lastIdx <= curK;
+    ctx.fillStyle = isPast ? (b.buy >= b.sell ? '#ef4444' : '#28d74b') : 'rgba(110,110,120,0.22)';
+    ctx.fillRect(x, midTop + midH - bh, barW, bh);
   }
+  ctx.fillStyle = '#aaa'; ctx.textAlign = 'left';
+  ctx.fillText(useStdGrid ? '每分钟委单额 (红买/绿卖)' : '每秒委单额 (红买/绿卖)', padL + 4, midTop + 11);
 
-  // Bottom panel: cumulative net order flow or limit-up seal curve
+  // Bottom panel: Cumulative net order flow or Limit-up net seal
   const subArr = subMode === 'seal' ? SecIdx.upNetCum : SecIdx.netAmtCum;
   let subMin = 0, subMax = 0;
-  for (let i = 0; i < scanEnd; i += step) {
+  for (let i = 0; i < scanEnd; i += Math.max(1, Math.floor(scanEnd / plotW))) {
     const v = subArr[i];
     if (v < subMin) subMin = v;
     if (v > subMax) subMax = v;
   }
   if (subMax === subMin) { subMax += 1; subMin -= 1; }
   const yOfSub = (v) => botTop + botH - 2 - ((v - subMin) / (subMax - subMin)) * (botH - 16);
-  // Zero line
   const zy = yOfSub(0);
   if (zy >= botTop && zy <= botTop + botH) {
-    ctx.strokeStyle = '#3f3f46';
-    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = '#3f3f46'; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(padL + plotW, zy); ctx.stroke();
     ctx.setLineDash([]);
   }
   ctx.beginPath();
-  for (let px = 0; px <= endPx; px++) {
-    const i = Math.min(curK, Math.floor((px / plotW) * (N - 1)));
-    const y = yOfSub(subArr[i]);
-    if (px === 0) ctx.moveTo(padL + px, y); else ctx.lineTo(padL + px, y);
+  for (let i = 0; i <= curK; i += stepPast) {
+    const x = xOfIdx(i), y = yOfSub(subArr[i]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
+  ctx.lineTo(xOfIdx(curK), yOfSub(subArr[curK]));
   ctx.strokeStyle = subMode === 'seal' ? '#f97316' : '#38bdf8';
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
+  ctx.fillStyle = '#aaa'; ctx.textAlign = 'left';
+  ctx.fillText(subMode === 'seal' ? '涨停价累计净封单(股)' : '累计委买净额(委买-委卖)', padL + 4, botTop + 11);
 
-  // Anomaly markers on main chart (only <= curK in blind mode)
+  // Anomaly dots
   if (showSigs) {
     const cMap = { buy: '#ef4444', warn: '#facc15', sell: '#22c55e', cancelS: '#38bdf8' };
     for (const s of SecIdx.signals) {
       if (blind && s.secIdx > curK) continue;
-      const sx = xOf(s.secIdx), sy = yOfP(SecIdx.lastPrice[s.secIdx]);
+      const sx = xOfIdx(s.secIdx), sy = yOfP(SecIdx.lastPrice[s.secIdx]);
       ctx.fillStyle = cMap[s.type];
-      ctx.beginPath(); ctx.arc(sx, sy, 3.5, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, Math.PI * 2); ctx.fill();
     }
   }
 
-  // Current playback vertical cursor + live dot
-  const curY = yOfP(SecIdx.lastPrice[curK]);
+  // Current playback vertical cursor
+  const curX = xOfIdx(curK), curY = yOfP(SecIdx.lastPrice[curK]);
   ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath(); ctx.moveTo(curX, padT); ctx.lineTo(curX, H - padB); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(curX, padT); ctx.lineTo(curX, botTop + botH); ctx.stroke();
   ctx.fillStyle = '#facc15';
-  ctx.beginPath(); ctx.arc(curX, curY, 4.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(curX, curY, 4, 0, Math.PI * 2); ctx.fill();
 
   // Hover crosshair
-  if (fsHoverK >= 0 && fsHoverK < N && (!blind || fsHoverK <= curK)) {
-    const hx = xOf(fsHoverK), hy = yOfP(SecIdx.lastPrice[fsHoverK]);
-    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-    ctx.setLineDash([2, 3]);
-    ctx.beginPath();
-    ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB);
-    ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const hp = SecIdx.lastPrice[fsHoverK];
-    const hpct = ((hp - pre) / pre * 100);
-    document.getElementById('fsHeadHover').textContent =
-      `十字线 ${fmtTimeSec(SecIdx.secs[fsHoverK])} | 价 ${(hp/100).toFixed(2)} (${hpct>=0?'+':''}${hpct.toFixed(2)}%) | 均 ${(SecIdx.vwapCents[fsHoverK]/100).toFixed(2)} | 当秒买${fmtWan(SecIdx.buyAmt[fsHoverK])} 卖${fmtWan(SecIdx.sellAmt[fsHoverK])}`;
+  if (fsHoverX >= padL && fsHoverX <= padL + plotW) {
+    const hk = fsPixelToSecIdx(fsHoverX, padL, plotW, useStdGrid);
+    if (hk >= 0 && (!blind || hk <= curK)) {
+      const hx = xOfIdx(hk), hy = yOfP(SecIdx.lastPrice[hk]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hx, padT); ctx.lineTo(hx, botTop + botH);
+      ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy);
+      ctx.stroke(); ctx.setLineDash([]);
+      const hp = SecIdx.lastPrice[hk], hpct = (hp - pre) / pre * 100;
+      document.getElementById('fsHeadHover').textContent =
+        `${fmtTimeSec(SecIdx.secs[hk])} 价${(hp/100).toFixed(2)}(${hpct>=0?'+':''}${hpct.toFixed(2)}%) 均${(SecIdx.vwapCents[hk]/100).toFixed(2)} 买${fmtWan(SecIdx.buyAmt[hk])} 卖${fmtWan(SecIdx.sellAmt[hk])}`;
+    }
   }
+}
+
+// ===== Authentic Tongdaxin 1 / 3 / 5 / 15-Minute K-Line Replay =====
+function buildCandles(upToK, periodMin) {
+  const periodSec = periodMin * 60;
+  const candles = [];
+  let cur = null;
+  for (let i = 0; i <= upToK; i++) {
+    const t = SecIdx.secs[i];
+    const p = SecIdx.lastPrice[i];
+    if (p === 0) continue;
+    // Bucket by trading slot so 09:30, 09:35, ..., 11:30, 13:00 align cleanly
+    const slot = secToTradingSlot(t);
+    const bId = Math.floor(slot / periodSec);
+    if (!cur || cur.bId !== bId) {
+      cur = {
+        bId,
+        startSec: t,
+        endSec: t,
+        startIdx: i,
+        endIdx: i,
+        o: p, h: p, l: p, c: p,
+        buyAmt: SecIdx.buyAmt[i],
+        sellAmt: SecIdx.sellAmt[i],
+        volAmt: SecIdx.buyAmt[i] + SecIdx.sellAmt[i],
+        subVal: SecIdx.netAmtCum[i],
+        sealVal: SecIdx.upNetCum[i],
+      };
+      candles.push(cur);
+    } else {
+      cur.endSec = t;
+      cur.endIdx = i;
+      if (p > cur.h) cur.h = p;
+      if (p < cur.l) cur.l = p;
+      cur.c = p;
+      cur.buyAmt += SecIdx.buyAmt[i];
+      cur.sellAmt += SecIdx.sellAmt[i];
+      cur.volAmt = cur.buyAmt + cur.sellAmt;
+      cur.subVal = SecIdx.netAmtCum[i];
+      cur.sealVal = SecIdx.upNetCum[i];
+    }
+  }
+  return candles;
+}
+
+function drawTongdaxinKline(curK, periodMin) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = fsCanvas.clientWidth || 800;
+  const H = fsCanvas.clientHeight || 560;
+  if (fsCanvas.width !== W * dpr || fsCanvas.height !== H * dpr) {
+    fsCanvas.width = W * dpr;
+    fsCanvas.height = H * dpr;
+  }
+  const ctx = fsCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const blind = document.getElementById('chkBlindMode').checked;
+  const subMode = document.getElementById('fsSubMode').value;
+  const candles = buildCandles(curK, periodMin);
+  lastRenderedCandles = candles;
+  if (candles.length === 0) return;
+
+  const padL = 58, padR = 56, padT = 18, padB = 22;
+  const plotW = W - padL - padR;
+  const mainH = Math.floor((H - padT - padB) * 0.58);
+  const midTop = padT + mainH + 12;
+  const midH = Math.floor((H - padT - padB) * 0.19);
+  const botTop = midTop + midH + 12;
+  const botH = Math.max(40, H - padB - botTop);
+
+  // Determine how many candle slots to show (auto-fit nicely, min 24 slots so single candles aren't giant)
+  const fullSlots = Math.ceil(240 / periodMin);
+  const viewSlots = blind ? Math.max(24, candles.length + 4) : Math.max(24, Math.min(fullSlots, Math.max(candles.length + 2, Math.floor(plotW / 10))));
+  const startBar = Math.max(0, candles.length - viewSlots);
+  const vis = candles.slice(startBar);
+  const slotW = plotW / viewSlots;
+  const bodyW = Math.max(3, Math.min(18, slotW * 0.68));
+
+  // Price bounds over visible candles
+  let minP = 0xFFFFFFFF, maxP = 0, maxVol = 1;
+  for (const c of vis) {
+    if (c.l < minP) minP = c.l;
+    if (c.h > maxP) maxP = c.h;
+    if (c.volAmt > maxVol) maxVol = c.volAmt;
+  }
+  const pre = Store.preCloseCents || vis[0].o;
+  if (minP >= maxP) { minP -= 15; maxP += 15; }
+  const pPad = Math.max(5, Math.round((maxP - minP) * 0.1));
+  minP -= pPad; maxP += pPad;
+  const yOfP = (p) => padT + mainH - ((p - minP) / (maxP - minP)) * mainH;
+
+  // Borders & grid
+  ctx.strokeStyle = '#6b0000'; ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, plotW, mainH);
+  ctx.strokeRect(padL, midTop, plotW, midH);
+  ctx.strokeRect(padL, botTop, plotW, botH);
+
+  ctx.font = '11px Menlo, Consolas, monospace';
+  for (let g = 0; g <= 4; g++) {
+    const gy = padT + (mainH / 4) * g;
+    const gp = maxP - ((maxP - minP) / 4) * g;
+    const pct = (gp - pre) / pre * 100;
+    if (g > 0 && g < 4) {
+      ctx.strokeStyle = '#240808';
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
+    }
+    ctx.fillStyle = gp > pre ? '#ff3b30' : gp < pre ? '#28d74b' : '#eee';
+    ctx.textAlign = 'right'; ctx.fillText((gp / 100).toFixed(2), padL - 5, gy + 4);
+    ctx.textAlign = 'left'; ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(1) + '%', padL + plotW + 5, gy + 4);
+  }
+
+  // Draw candlesticks & volume bars
+  for (let i = 0; i < vis.length; i++) {
+    const c = vis[i];
+    const cx = padL + (i + 0.5) * slotW;
+    const isUp = c.c >= c.o;
+    const col = isUp ? '#ff3b30' : '#35d4ff'; // Classic Tongdaxin red hollow / cyan solid!
+
+    const yH = yOfP(c.h), yL = yOfP(c.l), yO = yOfP(c.o), yC = yOfP(c.c);
+    const top = Math.min(yO, yC), bot = Math.max(yO, yC);
+    const bh = Math.max(1.5, bot - top);
+
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1;
+    // Wick
+    ctx.beginPath(); ctx.moveTo(cx, yH); ctx.lineTo(cx, yL); ctx.stroke();
+    // Body
+    if (isUp) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
+      ctx.strokeRect(cx - bodyW / 2, top, bodyW, bh);
+    } else {
+      ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
+    }
+
+    // Volume bar
+    const vh = Math.max(1, (c.volAmt / maxVol) * (midH - 14));
+    if (isUp) {
+      ctx.strokeStyle = '#ff3b30';
+      ctx.strokeRect(cx - bodyW / 2, midTop + midH - vh, bodyW, vh);
+    } else {
+      ctx.fillStyle = '#35d4ff';
+      ctx.fillRect(cx - bodyW / 2, midTop + midH - vh, bodyW, vh);
+    }
+
+    // Time labels every ~6 bars
+    const labelEvery = Math.max(1, Math.floor(viewSlots / 7));
+    if (i % labelEvery === 0 || i === vis.length - 1) {
+      ctx.fillStyle = '#888'; ctx.textAlign = 'center';
+      ctx.fillText(fmtTimeSec(c.startSec).slice(0, 5), cx, H - 6);
+    }
+  }
+
+  // MA5 (white), MA10 (yellow), MA20 (magenta) — exact Tongdaxin colors!
+  const maSpecs = [[5, '#ffffff'], [10, '#facc15'], [20, '#d946ef']];
+  let maText = `${periodMin}分K `;
+  for (const [mLen, mCol] of maSpecs) {
+    ctx.beginPath();
+    let started = false;
+    let lastMA = 0;
+    for (let i = 0; i < vis.length; i++) {
+      const absIdx = startBar + i;
+      if (absIdx + 1 < mLen) continue;
+      let sum = 0;
+      for (let j = absIdx - mLen + 1; j <= absIdx; j++) sum += candles[j].c;
+      const ma = sum / mLen;
+      lastMA = ma;
+      const cx = padL + (i + 0.5) * slotW;
+      const my = yOfP(ma);
+      if (!started) { ctx.moveTo(cx, my); started = true; } else ctx.lineTo(cx, my);
+    }
+    ctx.strokeStyle = mCol; ctx.lineWidth = 1.2; ctx.stroke();
+    if (lastMA > 0) maText += `MA${mLen}:${(lastMA/100).toFixed(2)} `;
+  }
+  ctx.fillStyle = '#ddd'; ctx.textAlign = 'left';
+  ctx.fillText(maText, padL + 5, padT + 12);
+  ctx.fillStyle = '#aaa';
+  ctx.fillText(`${periodMin}分钟委单额`, padL + 5, midTop + 11);
+
+  // Bottom sub-chart (net order flow or seal aligned by candle)
+  let subMin = 0, subMax = 0;
+  for (const c of vis) {
+    const v = subMode === 'seal' ? c.sealVal : c.subVal;
+    if (v < subMin) subMin = v;
+    if (v > subMax) subMax = v;
+  }
+  if (subMax === subMin) { subMax += 1; subMin -= 1; }
+  const yOfSub = (v) => botTop + botH - 2 - ((v - subMin) / (subMax - subMin)) * (botH - 16);
+  ctx.beginPath();
+  for (let i = 0; i < vis.length; i++) {
+    const cx = padL + (i + 0.5) * slotW;
+    const v = subMode === 'seal' ? vis[i].sealVal : vis[i].subVal;
+    const sy = yOfSub(v);
+    if (i === 0) ctx.moveTo(cx, sy); else ctx.lineTo(cx, sy);
+  }
+  ctx.strokeStyle = subMode === 'seal' ? '#f97316' : '#38bdf8';
+  ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#aaa'; ctx.textAlign = 'left';
+  ctx.fillText(subMode === 'seal' ? '涨停价累计净封单(股)' : '累计委买净额(委买-委卖)', padL + 5, botTop + 11);
+
+  // Hover crosshair on K-line
+  if (fsHoverX >= padL && fsHoverX <= padL + plotW) {
+    const bi = Math.floor((fsHoverX - padL) / slotW);
+    if (bi >= 0 && bi < vis.length) {
+      const c = vis[bi];
+      const cx = padL + (bi + 0.5) * slotW, cy = yOfP(c.c);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, padT); ctx.lineTo(cx, botTop + botH);
+      ctx.moveTo(padL, cy); ctx.lineTo(padL + plotW, cy);
+      ctx.stroke(); ctx.setLineDash([]);
+      const chg = (c.c - c.o) / c.o * 100;
+      document.getElementById('fsHeadHover').textContent =
+        `${fmtTimeSec(c.startSec).slice(0,5)} 开${(c.o/100).toFixed(2)} 高${(c.h/100).toFixed(2)} 低${(c.l/100).toFixed(2)} 收${(c.c/100).toFixed(2)}(${chg>=0?'+':''}${chg.toFixed(2)}%) 买${fmtWan(c.buyAmt)} 卖${fmtWan(c.sellAmt)}`;
+    }
+  }
+}
+
+function fsPixelToSecIdx(px, padL, plotW, useStdGrid) {
+  const N = SecIdx.n;
+  if (N < 1) return -1;
+  const ratio = Math.max(0, Math.min(1, (px - padL) / plotW));
+  if (!useStdGrid) return Math.round(ratio * (N - 1));
+  const targetSec = tradingSlotToSec(ratio * 14400);
+  let lo = 0, hi = N - 1, ans = hi;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (SecIdx.secs[mid] >= targetSec) { ans = mid; hi = mid - 1; }
+    else lo = mid + 1;
+  }
+  return ans;
 }
 
 function renderIntradayAnalysis(k) {
@@ -2317,14 +2617,30 @@ document.getElementById('fsNodeList').addEventListener('click', (e) => {
   showToast(`已跳至节点前5秒 (${fmtTimeSec(SecIdx.secs[targetK])})，按空格开始回放`);
 });
 
-// Canvas mouse crosshair & click/drag scrub
+// Canvas mouse crosshair & click/drag scrub (works for both 分时 and 1/3/5/15分K)
 function fsEventToK(e) {
-  if (SecIdx.n < 2) return -1;
+  if (SecIdx.n < 1) return -1;
   const rect = fsCanvas.getBoundingClientRect();
-  const padL = 56, padR = 54;
+  const padL = 58, padR = 56;
   const plotW = Math.max(10, rect.width - padL - padR);
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / plotW));
-  return Math.round(ratio * (SecIdx.n - 1));
+  const px = e.clientX - rect.left;
+  if (fsMode === 'fs') {
+    const useStdGrid = (SecIdx.secs[SecIdx.n - 1] - SecIdx.secs[0]) >= 180;
+    return fsPixelToSecIdx(px, padL, plotW, useStdGrid);
+  }
+  // K-line mode: map bar click to candle endIdx
+  const candles = lastRenderedCandles;
+  if (!candles || candles.length === 0) return -1;
+  const periodMin = parseInt(fsMode, 10) || 1;
+  const blind = document.getElementById('chkBlindMode').checked;
+  const fullSlots = Math.ceil(240 / periodMin);
+  const viewSlots = blind ? Math.max(24, candles.length + 4) : Math.max(24, Math.min(fullSlots, Math.max(candles.length + 2, Math.floor(plotW / 10))));
+  const startBar = Math.max(0, candles.length - viewSlots);
+  const slotW = plotW / viewSlots;
+  const bi = Math.floor((px - padL) / slotW);
+  const absIdx = startBar + bi;
+  if (absIdx >= 0 && absIdx < candles.length) return candles[absIdx].endIdx;
+  return -1;
 }
 fsCanvas.addEventListener('mousedown', (e) => {
   const k = fsEventToK(e);
@@ -2334,18 +2650,18 @@ fsCanvas.addEventListener('mousedown', (e) => {
   seekToSecIdx(k, true);
 });
 fsCanvas.addEventListener('mousemove', (e) => {
-  const k = fsEventToK(e);
-  fsHoverK = k;
-  if (fsDragging && k >= 0) {
-    pausePlayback();
-    seekToSecIdx(k, true);
+  const rect = fsCanvas.getBoundingClientRect();
+  fsHoverX = e.clientX - rect.left;
+  if (fsDragging) {
+    const k = fsEventToK(e);
+    if (k >= 0) { pausePlayback(); seekToSecIdx(k, true); }
   } else if (activeTab === 'fs' && SecIdx.n > 0) {
-    drawIntradayChart(Player.curSecIdx);
+    renderIntraday();
   }
 });
 fsCanvas.addEventListener('mouseleave', () => {
-  fsHoverK = -1;
-  if (activeTab === 'fs' && SecIdx.n > 0) drawIntradayChart(Player.curSecIdx);
+  fsHoverX = -1;
+  if (activeTab === 'fs' && SecIdx.n > 0) renderIntraday();
 });
 window.addEventListener('mouseup', () => { fsDragging = false; });
 
