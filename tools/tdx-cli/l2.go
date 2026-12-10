@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	_ "embed"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -295,6 +298,32 @@ func cmdL2(c *Client, args []string) error {
 	return nil
 }
 
+func l2CacheDir() string {
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, ".tdx_local_data", "l2_cache")
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
+
+func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
+	stock = strings.TrimSpace(stock)
+	if stock == "" || len(gzBytes) < 128 {
+		return ""
+	}
+	// Sanitize filename
+	safe := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "").Replace(stock)
+	fname := fmt.Sprintf("%s_%s.csv.gz", time.Now().Format("20060102"), safe)
+	fullPath := filepath.Join(l2CacheDir(), fname)
+	// Never overwrite a larger same-day cache with a smaller partial tail capture
+	if st, err := os.Stat(fullPath); err == nil && st.Size() > int64(len(gzBytes)) {
+		return fname
+	}
+	if err := os.WriteFile(fullPath, gzBytes, 0644); err == nil {
+		return fname
+	}
+	return ""
+}
+
 func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	httpClient := &http.Client{Timeout: 60 * time.Second}
 	mux := http.NewServeMux()
@@ -302,6 +331,70 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(l2ViewerHTML)
 	})
+
+	// List local cached L2 files
+	mux.HandleFunc("/api/cache", func(w http.ResponseWriter, r *http.Request) {
+		dir := l2CacheDir()
+		entries, _ := os.ReadDir(dir)
+		type item struct {
+			File   string  `json:"file"`
+			Date   string  `json:"date"`
+			Stock  string  `json:"stock"`
+			SizeMB float64 `json:"size_mb"`
+			MTime  string  `json:"mtime"`
+		}
+		var list []item
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv.gz") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			base := strings.TrimSuffix(e.Name(), ".csv.gz")
+			dateStr, stockStr := "", base
+			if idx := strings.IndexByte(base, '_'); idx > 0 {
+				dateStr = base[:idx]
+				stockStr = base[idx+1:]
+			}
+			list = append(list, item{
+				File:   e.Name(),
+				Date:   dateStr,
+				Stock:  stockStr,
+				SizeMB: float64(info.Size()) / (1024 * 1024),
+				MTime:  info.ModTime().Format("2006-01-02 15:04:05"),
+			})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].MTime > list[j].MTime })
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": list})
+	})
+
+	// Serve a specific cached .csv.gz file
+	mux.HandleFunc("/api/cache/", func(w http.ResponseWriter, r *http.Request) {
+		name := filepath.Base(strings.TrimPrefix(r.URL.Path, "/api/cache/"))
+		if !strings.HasSuffix(name, ".csv.gz") || strings.Contains(name, "..") {
+			http.Error(w, "invalid file", http.StatusBadRequest)
+			return
+		}
+		full := filepath.Join(l2CacheDir(), name)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		base := strings.TrimSuffix(name, ".csv.gz")
+		stockStr := base
+		if idx := strings.IndexByte(base, '_'); idx > 0 {
+			stockStr = base[idx+1:]
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("X-Tdx-Stock", url.QueryEscape(stockStr))
+		_, _ = w.Write(data)
+	})
+
 	mux.HandleFunc("/api/l2.csv", func(w http.ResponseWriter, r *http.Request) {
 		vmName := findRunningWindowsVM()
 		if vmName != "" {
@@ -334,20 +427,21 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 			}
 			psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
 			cmd := exec.Command("/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
-			stdout, err := cmd.StdoutPipe()
-			if err != nil {
+			var gzBuf bytes.Buffer
+			cmd.Stdout = &gzBuf
+			if err := cmd.Run(); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			if err := cmd.Start(); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
+			gzBytes := gzBuf.Bytes()
+			savedName := saveL2CacheIfLarger(saveRes.Stock, gzBytes)
 			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("X-Tdx-Stock", url.QueryEscape(saveRes.Stock))
-			_, _ = io.Copy(w, stdout)
-			_ = cmd.Wait()
+			if savedName != "" {
+				w.Header().Set("X-Tdx-Cached", url.QueryEscape(savedName))
+			}
+			_, _ = w.Write(gzBytes)
 			return
 		}
 
