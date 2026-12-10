@@ -290,8 +290,58 @@ func sendEnterKey() {
 	_, _, _ = procLoginKeybdEvent.Call(vkReturn, 0, keyeventfKeyUp, 0)
 }
 
+func sendVK(vk uintptr, holdShift bool) {
+	const vkShift = 0x10
+	const keyeventfKeyUp = 0x0002
+	if holdShift {
+		_, _, _ = procLoginKeybdEvent.Call(vkShift, 0, 0, 0)
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, _, _ = procLoginKeybdEvent.Call(vk, 0, 0, 0)
+	time.Sleep(25 * time.Millisecond)
+	_, _, _ = procLoginKeybdEvent.Call(vk, 0, keyeventfKeyUp, 0)
+	if holdShift {
+		time.Sleep(15 * time.Millisecond)
+		_, _, _ = procLoginKeybdEvent.Call(vkShift, 0, keyeventfKeyUp, 0)
+	}
+}
+
+func clearPasswordField() {
+	const vkEnd = 0x23
+	const vkBack = 0x08
+	sendVK(vkEnd, false)
+	time.Sleep(20 * time.Millisecond)
+	for i := 0; i < 16; i++ {
+		sendVK(vkBack, false)
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 func sendPasswordKeys(pw string) {
-	// Type ASCII password characters via SendKeys (escaping special chars)
+	// Prefer native Win32 keybd_event with steady inter-key delay so broker
+	// security password controls (e.g. TdxW) never drop digits.
+	allAlnum := true
+	for _, ch := range pw {
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+			allAlnum = false
+			break
+		}
+	}
+	if allAlnum {
+		for _, ch := range pw {
+			switch {
+			case ch >= '0' && ch <= '9':
+				sendVK(uintptr(ch), false)
+			case ch >= 'a' && ch <= 'z':
+				sendVK(uintptr(ch-'a'+'A'), false)
+			case ch >= 'A' && ch <= 'Z':
+				sendVK(uintptr(ch), true)
+			}
+			time.Sleep(45 * time.Millisecond)
+		}
+		return
+	}
+	// Fallback for passwords containing punctuation: SendKeys
 	var b strings.Builder
 	for _, ch := range pw {
 		switch ch {
@@ -395,6 +445,8 @@ func loginGTJA(overridePassword string) map[string]any {
 	pwY := int32(float64(rc.Top) + h*0.442)
 	gsClickAt(pwX, pwY, false)
 	time.Sleep(150 * time.Millisecond)
+	clearPasswordField()
+	time.Sleep(80 * time.Millisecond)
 	sendPasswordKeys(pw)
 	time.Sleep(300 * time.Millisecond)
 
@@ -515,8 +567,18 @@ func loginGuosheng(overridePassword string) map[string]any {
 		}
 	}
 
+	// Dismiss any leftover login error popup (e.g. "登录交易失败!") before typing
+	for _, t := range findAllTopWindows(false) {
+		if t.Class == "#32770" && (strings.Contains(t.Text, "登录交易失败") || strings.Contains(t.Text, "消息标题") || strings.Contains(t.Text, "提示")) {
+			focusWindow(t.Hwnd)
+			time.Sleep(120 * time.Millisecond)
+			sendEnterKey()
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+
 	focusWindow(loginWin.Hwnd)
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 	rc := getRect(loginWin.Hwnd)
 	w := float64(rc.Right - rc.Left)
 	h := float64(rc.Bottom - rc.Top)
@@ -525,7 +587,9 @@ func loginGuosheng(overridePassword string) map[string]any {
 	pwX := int32(float64(rc.Left) + w*0.638)
 	pwY := int32(float64(rc.Top) + h*0.471)
 	gsClickAt(pwX, pwY, false)
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(180 * time.Millisecond)
+	clearPasswordField()
+	time.Sleep(80 * time.Millisecond)
 	sendPasswordKeys(pw)
 	time.Sleep(300 * time.Millisecond)
 
