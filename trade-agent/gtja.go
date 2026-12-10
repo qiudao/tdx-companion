@@ -141,7 +141,7 @@ function Confirm-GTJADialogs($pidInt, $maxDialogs) {
       $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
       foreach ($w in $wins) {
         $wn = $w.Current.Name
-        if ($wn -match "委托|撤单|提示|确认") {
+        if ($wn -match "委托|撤单|提示|确认|CTradeMessageBox") {
           $hitWin = $w
           break
         }
@@ -394,6 +394,18 @@ function Handle-Req($req) {
   }
 
   if ($op -eq "keepalive") {
+    # First dismiss any lingering CTradeMessageBox modal (e.g. cancel summary dialog)
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+    foreach ($mw in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)) {
+      if ($mw.Current.Name -match "CTradeMessageBox|提示") {
+        $mr = $mw.Current.BoundingRectangle
+        if ($mr.Width -gt 200 -and $mr.Height -gt 120) {
+          [GTJAUtil]::ClickAt([int]($mr.X + $mr.Width / 2), [int]($mr.Y + $mr.Height - 28))
+          Start-Sleep -Milliseconds 150
+        }
+      }
+    }
     $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
     $unlockBtn = $null; $refreshBtn = $null

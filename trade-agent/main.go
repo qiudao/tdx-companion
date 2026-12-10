@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "0.9.9"
+	agentVersion = "0.9.10"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )
@@ -42,8 +42,8 @@ func isTradingHours(now time.Time) bool {
 		return false
 	}
 	hm := now.Hour()*100 + now.Minute()
-	// Continuous weekday keepalive 08:30-15:30 (covers pre-market + lunch break to prevent 600s auto-lock)
-	return hm >= 830 && hm <= 1530
+	// Continuous weekday keepalive 08:15-15:30 (covers pre-market + lunch break to prevent 600s auto-lock)
+	return hm >= 815 && hm <= 1530
 }
 
 func startKeepaliveLoop() {
