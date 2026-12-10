@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "1.0.0"
+	agentVersion = "1.0.1"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )

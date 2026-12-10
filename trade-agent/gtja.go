@@ -175,21 +175,43 @@ function Confirm-GTJADialogs($pidInt, $maxDialogs) {
   return $dialogs
 }
 
-function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
-  $inputX = [int]($wr.X + $fc.inputRX)
-  $priceX = [int]($wr.X + $fc.inputRX + 18)
-
-  # Fill price (select-all overwrite without {BACKSPACE} so SpinBox never resets to 0.00)
-  if ($req.price -ne "" -and $fc.priceRY -gt 0) {
-    [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
-    [System.Windows.Forms.SendKeys]::SendWait("^a$($req.price)")
-    Start-Sleep -Milliseconds 70
+function Set-GTJASpinnerOrType($root, $wr, $targetRY, $fallbackX, $valStr) {
+  # Try UIA Spinner ValuePattern first (instant, immune to SpinBox reset/selection quirks)
+  $spinCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Spinner)
+  $spins = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $spinCond)
+  foreach ($sp in $spins) {
+    $sr = $sp.Current.BoundingRectangle
+    if ($sr.Width -le 0 -or $sr.Height -le 0) { continue }
+    $spCenterRY = [int](($sr.Y - $wr.Y) + $sr.Height / 2)
+    if ([Math]::Abs($spCenterRY - $targetRY) -le 14) {
+      $vp = $null
+      if ($sp.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        try {
+          $vp.SetValue($valStr)
+          Start-Sleep -Milliseconds 50
+          return
+        } catch {}
+      }
+      # Fallback: click center of spinner text area
+      [GTJAUtil]::ClickAt([int]($sr.X + $sr.Width * 0.45), [int]($sr.Y + $sr.Height / 2))
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$valStr")
+      Start-Sleep -Milliseconds 70
+      return
+    }
   }
-  # Fill qty
+  [GTJAUtil]::ClickAt($fallbackX, [int]($wr.Y + $targetRY))
+  [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$valStr")
+  Start-Sleep -Milliseconds 70
+}
+
+function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
+  $priceX = [int]($wr.X + $fc.inputRX - 10)
+
+  if ($req.price -ne "" -and $fc.priceRY -gt 0) {
+    Set-GTJASpinnerOrType $root $wr $fc.priceRY $priceX $req.price
+  }
   if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
-    [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.qtyRY))
-    [System.Windows.Forms.SendKeys]::SendWait("^a$($req.qty)")
-    Start-Sleep -Milliseconds 70
+    Set-GTJASpinnerOrType $root $wr $fc.qtyRY $priceX $req.qty
   }
 
   # Verify submit button is actually enabled before clicking (catches 0.00 price / greyed button!)
@@ -200,14 +222,13 @@ function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
     )
     $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
     if ($sb -and (-not $sb.Current.IsEnabled) -and $req.price -ne "" -and $fc.priceRY -gt 0) {
-      # Retry filling price once with double-click + overwrite
+      # Retry once via direct click + type in case ValuePattern didn't fire Qt textEdited signal
       [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
-      [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a$($req.price)")
+      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price){TAB}")
       Start-Sleep -Milliseconds 90
       if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
         [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.qtyRY))
-        [System.Windows.Forms.SendKeys]::SendWait("^a$($req.qty)")
+        [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty){TAB}")
         Start-Sleep -Milliseconds 90
       }
       $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)

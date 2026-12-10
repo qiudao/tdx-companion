@@ -180,19 +180,26 @@ func gsNavigate(gw GuoshengWindow, nav string) (string, error) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	// Strategy 1: Direct Win32 BM_CLICK on top toolbar button ("买入"/"卖出"/"撤单") — 100% DPI & layout independent
+	// Strategy 1: Direct click on any visible top toolbar control with exact text ("买入"/"卖出"/"撤单")
+	tdRect := getRect(gw.TradeDlg)
 	for _, n := range enumChildNodes(gw.TradeDlg, false) {
 		if !n.Visible {
 			continue
 		}
-		if strings.TrimSpace(n.Text) == label && strings.EqualFold(n.Class, "Button") {
-			clickButton(n.Hwnd)
-			time.Sleep(120 * time.Millisecond)
-			return label, nil
+		if strings.TrimSpace(n.Text) == label {
+			nr := getRect(n.Hwnd)
+			// Top toolbar sits within top 60px of TradeDlg
+			if nr.Top-tdRect.Top >= 0 && nr.Top-tdRect.Top <= 60 && nr.Right > nr.Left {
+				clickButton(n.Hwnd)
+				gsForceForeground(gw.MainHwnd)
+				gsClickAt((nr.Left+nr.Right)/2, (nr.Top+nr.Bottom)/2, false)
+				time.Sleep(140 * time.Millisecond)
+				return label, nil
+			}
 		}
 	}
 
-	// Strategy 2: Pure Win32 SysTreeView32 TVM_GETNEXTITEM + TVM_SELECTITEM (no pixel coordinate guessing)
+	// Strategy 2: Pure Win32 SysTreeView32 TVM_GETNEXTITEM + TVM_SELECTITEM + Enter
 	tv, ok := findVisibleCtrlByIDAndClass(gw.TradeDlg, 59648, "SysTreeView32")
 	if !ok {
 		return "", fmt.Errorf("SysTreeView32 (59648) not found in guosheng trade panel")
@@ -211,6 +218,14 @@ func gsNavigate(gw GuoshengWindow, nav string) (string, error) {
 	if hItem != 0 {
 		gsForceForeground(gw.MainHwnd)
 		_, _, _ = procSendMessageW.Call(tv.Hwnd, tvmSelectItem, tvgnCaret, hItem)
+		time.Sleep(60 * time.Millisecond)
+		// Also click the item row in TreeView to trigger TDX custom NM_CLICK handler
+		itemH, _, _ := procSendMessageW.Call(tv.Hwnd, tvmGetItemH, 0, 0)
+		if itemH == 0 {
+			itemH = 18
+		}
+		tr := getRect(tv.Hwnd)
+		gsClickAt(tr.Left+45, tr.Top+int32(row)*int32(itemH)+int32(itemH)/2, false)
 		time.Sleep(140 * time.Millisecond)
 		return label, nil
 	}
