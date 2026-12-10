@@ -158,33 +158,74 @@ func gsNavRow(action string) (int, string, error) {
 	}
 }
 
+func gsDismissAnyDialogs(pid uint32) {
+	for i := 0; i < 3; i++ {
+		dlgs := findVisibleDialogs(pid)
+		if len(dlgs) == 0 {
+			return
+		}
+		_, _ = dismissDialog(dlgs[0], true)
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
 func gsNavigate(gw GuoshengWindow, nav string) (string, error) {
 	row, label, err := gsNavRow(nav)
 	if err != nil {
 		return "", err
 	}
-	gsForceForeground(gw.MainHwnd)
+	// Clear any lingering modal dialog and auto-unlock if locked
+	gsDismissAnyDialogs(gw.PID)
+	if locked, _ := gsUnlockIfLocked(gw); locked {
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// Strategy 1: Direct Win32 BM_CLICK on top toolbar button ("买入"/"卖出"/"撤单") — 100% DPI & layout independent
+	for _, n := range enumChildNodes(gw.TradeDlg, false) {
+		if !n.Visible {
+			continue
+		}
+		if strings.TrimSpace(n.Text) == label && strings.EqualFold(n.Class, "Button") {
+			clickButton(n.Hwnd)
+			time.Sleep(120 * time.Millisecond)
+			return label, nil
+		}
+	}
+
+	// Strategy 2: Pure Win32 SysTreeView32 TVM_GETNEXTITEM + TVM_SELECTITEM (no pixel coordinate guessing)
 	tv, ok := findVisibleCtrlByIDAndClass(gw.TradeDlg, 59648, "SysTreeView32")
 	if !ok {
 		return "", fmt.Errorf("SysTreeView32 (59648) not found in guosheng trade panel")
 	}
+	const (
+		tvmGetNextItem = 0x110A
+		tvmSelectItem  = 0x110B
+		tvgnRoot       = 0
+		tvgnNext       = 1
+		tvgnCaret      = 9
+	)
+	hItem, _, _ := procSendMessageW.Call(tv.Hwnd, tvmGetNextItem, tvgnRoot, 0)
+	for i := 0; i < row && hItem != 0; i++ {
+		hItem, _, _ = procSendMessageW.Call(tv.Hwnd, tvmGetNextItem, tvgnNext, hItem)
+	}
+	if hItem != 0 {
+		gsForceForeground(gw.MainHwnd)
+		_, _, _ = procSendMessageW.Call(tv.Hwnd, tvmSelectItem, tvgnCaret, hItem)
+		time.Sleep(140 * time.Millisecond)
+		return label, nil
+	}
+
+	// Strategy 3: Fallback pixel click
+	gsForceForeground(gw.MainHwnd)
 	itemH, _, _ := procSendMessageW.Call(tv.Hwnd, tvmGetItemH, 0, 0)
 	if itemH == 0 {
 		itemH = 18
 	}
-	sysDpi, _, _ := procGetDpiForSystem.Call()
-	winDpi, _, _ := procGetDpiForWindow.Call(tv.Hwnd)
-	scale := 1.0
-	if sysDpi > 0 && winDpi > 0 {
-		scale = float64(sysDpi) / float64(winDpi)
-	} else if sysDpi > 0 {
-		scale = float64(sysDpi) / 96.0
-	}
-	physH := float64(itemH) * scale
 	r := getRect(tv.Hwnd)
-	clickX := r.Left + int32(45*scale)
-	clickY := r.Top + int32(float64(row)*physH+physH/2.0)
+	clickX := r.Left + 45
+	clickY := r.Top + int32(row)*int32(itemH) + int32(itemH)/2
 	gsClickAt(clickX, clickY, false)
+	time.Sleep(120 * time.Millisecond)
 	return label, nil
 }
 

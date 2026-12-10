@@ -152,18 +152,81 @@ function Confirm-GTJADialogs($pidInt, $maxDialogs) {
     if (-not $hitWin) { break }
     $wn = $hitWin.Current.Name
     $wr = $hitWin.Current.BoundingRectangle
-    $dialogs += $wn
+    # Capture brief dialog text so caller sees broker messages (e.g. non-trading hours / rejected reason)
+    $dTexts = @()
+    try {
+      $dAll = $hitWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      foreach ($dt in $dAll) {
+        $tn = $dt.Current.Name
+        if ($tn -ne "" -and $tn -ne $wn -and $tn -ne "确定" -and $tn -ne "取消") { $dTexts += $tn }
+      }
+    } catch {}
+    $dialogs += @{title=$wn; texts=$dTexts}
     try { $hitWin.SetFocus() } catch {}
     Start-Sleep -Milliseconds 40
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     Start-Sleep -Milliseconds 140
     $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
-    if ($still -and $wr.Width -gt 450 -and $wr.Height -gt 200) {
+    if ($still -and $wr.Width -gt 200 -and $wr.Height -gt 120) {
       [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
       Start-Sleep -Milliseconds 100
     }
   }
   return $dialogs
+}
+
+function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
+  $inputX = [int]($wr.X + $fc.inputRX)
+  $priceX = [int]($wr.X + $fc.inputRX + 18)
+
+  # Fill price (select-all overwrite without {BACKSPACE} so SpinBox never resets to 0.00)
+  if ($req.price -ne "" -and $fc.priceRY -gt 0) {
+    [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
+    [System.Windows.Forms.SendKeys]::SendWait("^a$($req.price)")
+    Start-Sleep -Milliseconds 70
+  }
+  # Fill qty
+  if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
+    [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.qtyRY))
+    [System.Windows.Forms.SendKeys]::SendWait("^a$($req.qty)")
+    Start-Sleep -Milliseconds 70
+  }
+
+  # Verify submit button is actually enabled before clicking (catches 0.00 price / greyed button!)
+  if ($req.do_submit -eq $true -and $req.btn_name -ne "") {
+    $btnCond = New-Object System.Windows.Automation.AndCondition(
+      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $req.btn_name))
+    )
+    $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    if ($sb -and (-not $sb.Current.IsEnabled) -and $req.price -ne "" -and $fc.priceRY -gt 0) {
+      # Retry filling price once with double-click + overwrite
+      [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
+      [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
+      [System.Windows.Forms.SendKeys]::SendWait("^a$($req.price)")
+      Start-Sleep -Milliseconds 90
+      if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
+        [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.qtyRY))
+        [System.Windows.Forms.SendKeys]::SendWait("^a$($req.qty)")
+        Start-Sleep -Milliseconds 90
+      }
+      $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    }
+    if ($sb -and (-not $sb.Current.IsEnabled)) {
+      return @{ok=$false; submitted=$false; dialogs=@(); err="gtja submit button disabled (price/qty not accepted or insufficient funds)"}
+    }
+  }
+
+  $submitted = $false
+  $dialogs = @()
+  if ($req.do_submit -eq $true -and $fc.subRX -gt 0) {
+    [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
+    $submitted = $true
+    if ($req.confirm_dialog -eq $true) {
+      $dialogs = Confirm-GTJADialogs $pidInt 3
+    }
+  }
+  return @{ok=$true; submitted=$submitted; dialogs=$dialogs; err=""}
 }
 
 function Handle-Req($req) {
@@ -243,35 +306,17 @@ function Handle-Req($req) {
     [GTJAUtil]::Focus($p.MainWindowHandle)
     $fc = $script:formCache[$req.side]
     if (-not $fc) { return @{ok=$false; err="gtja form cache missing for step2"} }
-    $inputX = [int]($wr.X + $fc.inputRX)
-    if ($req.price -ne "" -and $fc.priceRY -gt 0) {
-      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.priceRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price)")
-      Start-Sleep -Milliseconds 60
-    }
-    if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
-      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.qtyRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty)")
-      Start-Sleep -Milliseconds 60
-    }
-    $submitted = $false
-    $dialogs = @()
-    if ($req.do_submit -eq $true -and $fc.subRX -gt 0) {
-      [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
-      $submitted = $true
-      if ($req.confirm_dialog -eq $true) {
-        $dialogs = Confirm-GTJADialogs $p.Id 3
-      }
-    }
+    $r = Fill-GTJAPriceQtyAndSubmit $root $wr $fc $req $p.Id
     return @{
-      ok         = $true
+      ok         = $r.ok
+      err        = $r.err
       broker     = "gtja"
       side       = $req.side
       code       = $req.code
       price      = $req.price
       qty        = $req.qty
-      submitted  = $submitted
-      dialogs    = $dialogs
+      submitted  = $r.submitted
+      dialogs    = $r.dialogs
       elapsed_ms = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
     }
   }
@@ -326,43 +371,21 @@ function Handle-Req($req) {
     # 1. Code
     [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.codeRY))
     [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.code)")
-    # Short wait for quote/price auto-load (220ms instead of 700ms)
     Start-Sleep -Milliseconds 220
 
-    # 2. Price
-    if ($req.price -ne "" -and $fc.priceRY -gt 0) {
-      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.priceRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price)")
-      Start-Sleep -Milliseconds 80
-    }
-
-    # 3. Qty
-    if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
-      [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.qtyRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty)")
-      Start-Sleep -Milliseconds 80
-    }
-
-    $submitted = $false
-    $dialogs = @()
-    if ($req.do_submit -eq $true -and $fc.subRX -gt 0) {
-      [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
-      $submitted = $true
-      if ($req.confirm_dialog -eq $true) {
-        $dialogs = Confirm-GTJADialogs $p.Id 3
-      }
-    }
-
+    # 2. Price, Qty, Verified Submit
+    $r = Fill-GTJAPriceQtyAndSubmit $root $wr $fc $req $p.Id
     $elapsedMs = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
     $out = @{
-      ok         = $true
+      ok         = $r.ok
+      err        = $r.err
       broker     = "gtja"
       side       = $req.side
       code       = $req.code
       price      = $req.price
       qty        = $req.qty
-      submitted  = $submitted
-      dialogs    = $dialogs
+      submitted  = $r.submitted
+      dialogs    = $r.dialogs
       elapsed_ms = $elapsedMs
     }
     if (-not $req.fast) {

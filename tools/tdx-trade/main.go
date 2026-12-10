@@ -468,7 +468,11 @@ func printUsage() {
   tdx-trade cancel [-b both|gtja|gs] [-s all|buy|sell]
   tdx-trade funds                              查看两家账户实时资金/状态
   tdx-trade login                              一键自动登录两家券商
+  tdx-trade tile                               一键左右分屏摆放两家客户端
   tdx-trade quote <股票名|代码>                 快速查现价/涨停/跌停
+  tdx-trade passwd <gtja|gs> <新密码>           更新 Windows DPAPI 加密密码
+  tdx-trade autologin <on|off> [HH:MM]         设置每日自动登录开关与时间
+  tdx-trade doctor                             一键体检(网络/版本/保活/登录状态)
   tdx-trade                                    进入交互式极速长连接模式 (免握手)
 
 示例:
@@ -749,6 +753,66 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 		}
 		raw, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Printf("%s\n(%dms)\n", string(raw), time.Since(t0).Milliseconds())
+		return nil
+
+	case "passwd", "password", "改密":
+		if len(rest) < 2 {
+			return fmt.Errorf("usage: passwd <gtja|gs> <新密码>")
+		}
+		res, err := c.Call(ctx, "trade.auth.set", map[string]any{
+			"broker":   rest[0],
+			"password": rest[1],
+		}, 10*time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("密码已通过 Windows DPAPI 加密更新: broker=%v ok=%v\n", res["broker"], res["ok"])
+		return nil
+
+	case "autologin", "自动登录":
+		if len(rest) < 1 {
+			res, err := c.Call(ctx, "trade.auth.status", map[string]any{}, 10*time.Second)
+			if err != nil {
+				return err
+			}
+			raw, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(raw))
+			return nil
+		}
+		en := (strings.ToLower(rest[0]) == "on" || rest[0] == "true" || rest[0] == "1")
+		payload := map[string]any{"enabled": en}
+		if len(rest) >= 2 {
+			payload["time"] = rest[1]
+		}
+		res, err := c.Call(ctx, "trade.auth.config", payload, 10*time.Second)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(raw))
+		return nil
+
+	case "doctor", "check", "体检":
+		t0 := time.Now()
+		ping, err := c.Call(ctx, "win.ping", map[string]any{}, 8*time.Second)
+		if err != nil {
+			return fmt.Errorf("vold unreachable: %w", err)
+		}
+		fmt.Printf("1. Host: %v (hongjing %v, pid=%v)\n", ping["hostname"], ping["version"], ping["pid"])
+		th, err := c.Call(ctx, "trade.health", map[string]any{}, 8*time.Second)
+		if err != nil {
+			return fmt.Errorf("trade-agent unreachable: %w", err)
+		}
+		fmt.Printf("2. trade-agent: v%v | keepalive=%v\n", th["version"], th["keepalive"])
+		auth, _ := c.Call(ctx, "trade.auth.status", map[string]any{}, 8*time.Second)
+		if am, ok := auth["auth"].(map[string]any); ok {
+			fmt.Printf("3. DPAPI auth: auto_login=%v brokers=%v\n", am["auto_login"], am["brokers"])
+		}
+		gtja, _ := c.Call(ctx, "trade.gtja.health", map[string]any{}, 10*time.Second)
+		fmt.Printf("4. 国泰海通: online=%v title=%v summary=%v\n", gtja["online"], gtja["title"], gtja["summary"])
+		gs, _ := c.Call(ctx, "trade.gs.health", map[string]any{}, 10*time.Second)
+		fmt.Printf("5. 国盛睿:   online=%v title=%v\n", gs["online"], gs["main_title"])
+		fmt.Printf("体检耗时: %dms\n", time.Since(t0).Milliseconds())
 		return nil
 
 	default:

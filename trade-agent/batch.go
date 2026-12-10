@@ -250,16 +250,35 @@ func handleBatchOrder(w http.ResponseWriter, r *http.Request) {
 	gsStep1OK := false
 	var gsWin GuoshengWindow
 
+	// === PRE-FLIGHT AUTO-LOGIN (zero overhead when already logged in) ===
+	if wantGTJA && !isGTJALoggedIn() {
+		_ = loginGTJA("")
+	}
+	if wantGS {
+		if gw, ok := findGuoshengTradeWindow(); !ok {
+			_ = loginGuosheng("")
+		} else {
+			gsDismissAnyDialogs(gw.PID)
+			_, _ = gsUnlockIfLocked(gw)
+		}
+	}
+
 	// === PHASE 1 (Interleaved foreground code entry — zero idle sleep!) ===
 	if wantGTJA {
-		r1, err := gtjaW.Call(map[string]any{
+		step1Payload := map[string]any{
 			"op":        "order_step1",
 			"side":      side,
 			"fk":        fk,
 			"nav_label": navLabel,
 			"btn_name":  btnName,
 			"code":      code,
-		}, 10*time.Second)
+		}
+		r1, err := gtjaW.Call(step1Payload, 10*time.Second)
+		if err != nil || func() bool { okV, _ := r1["ok"].(bool); return !okV }() {
+			// Auto-heal (unlock / dismiss lingering modal) and retry step1 once!
+			_ = gtjaKeepalivePing()
+			r1, err = gtjaW.Call(step1Payload, 10*time.Second)
+		}
 		if err != nil {
 			results["gtja"] = map[string]any{"ok": false, "broker": "gtja", "err": err.Error()}
 		} else if okVal, _ := r1["ok"].(bool); !okVal {
@@ -303,6 +322,7 @@ func handleBatchOrder(w http.ResponseWriter, r *http.Request) {
 			r2, err := gtjaW.Call(map[string]any{
 				"op":             "order_step2",
 				"side":           side,
+				"btn_name":       btnName,
 				"code":           code,
 				"price":          priceStr,
 				"qty":            qtyStr,
