@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>通达信 Level-2 逐笔委托明细复盘</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000000;
+    color: #d4d4d4;
+    font-family: "Menlo", "Monaco", "PingFang SC", "Consolas", monospace;
+    font-size: 13px;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* Top bar — Tongdaxin dark style */
+  .topbar {
+    height: 36px;
+    background: #141414;
+    border-bottom: 1px solid #6b0000;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 10px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .stock-title {
+    color: #ffd700;
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: 0.5px;
+  }
+  .sep { color: #444; }
+  .ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #aaa;
+  }
+  .ctrl input, .ctrl select {
+    background: #000;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-family: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+  .ctrl input:focus, .ctrl select:focus { border-color: #d9534f; }
+  .ctrl input.sm { width: 72px; }
+  .ctrl input.xs { width: 58px; }
+  .btn {
+    background: #222;
+    color: #e6e6e6;
+    border: 1px solid #555;
+    border-radius: 3px;
+    padding: 3px 9px;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: inherit;
+  }
+  .btn:hover { background: #333; border-color: #888; }
+  .btn-primary {
+    background: #14532d;
+    border-color: #22c55e;
+    color: #dcfce7;
+    font-weight: 600;
+  }
+  .btn-primary:hover { background: #166534; }
+  .spacer { flex: 1; }
+  .stats-bar {
+    height: 24px;
+    background: #0c0c0c;
+    border-bottom: 1px solid #5a0000;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 16px;
+    font-size: 12px;
+    color: #999;
+  }
+  .stats-bar b { font-weight: 600; }
+  .c-red { color: #ff3b30; }
+  .c-green { color: #28d74b; }
+  .c-cyan { color: #35d4ff; }
+  .c-purple { color: #d946ef; }
+  .c-yellow { color: #facc15; }
+  .c-white { color: #eaeaea; }
+  .c-gray { color: #7a7a7a; }
+
+  /* Main 6-column viewport */
+  .viewport {
+    position: relative;
+    width: 100%;
+    height: calc(100vh - 36px - 24px - 24px);
+    background: #000000;
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    overflow: hidden;
+  }
+  .col {
+    border-right: 1px solid #7f0000;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .col:last-child { border-right: none; }
+  .row {
+    height: 20px;
+    line-height: 20px;
+    display: grid;
+    grid-template-columns: 68px 1fr 52px 26px;
+    padding: 0 5px 0 4px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .row:hover { background: #1a1a2e; }
+  .row.hl { background: #3b2f00; outline: 1px solid #facc15; }
+  .cell-seq {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .seq-time { color: #d8d8d8; font-weight: 600; }
+  .seq-num { color: #8c8c8c; min-width: 24px; text-align: right; display: inline-block; }
+  .seq-tag { font-size: 11px; color: #6f9e7a; }
+  .seq-tag.sec { color: #8c8c8c; }
+  .cell-price { text-align: right; padding-right: 6px; font-weight: 600; }
+  .cell-vol { text-align: right; padding-right: 6px; font-weight: 600; }
+  .cell-flag { text-align: left; font-weight: 700; }
+
+  /* Bottom status & page bar */
+  .bottombar {
+    height: 24px;
+    background: #141414;
+    border-top: 1px solid #6b0000;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 12px;
+    font-size: 11px;
+    color: #999;
+  }
+  .progress-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .progress-wrap input[type="range"] {
+    flex: 1;
+    accent-color: #dc2626;
+    height: 4px;
+    cursor: pointer;
+  }
+
+  /* Drag-and-drop overlay */
+  .dropzone {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    border: 3px dashed #22c55e;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    color: #4ade80;
+    z-index: 999;
+  }
+  .dropzone.show { display: flex; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    top: 44px;
+    right: 14px;
+    background: #1f2937;
+    border: 1px solid #4b5563;
+    color: #f3f4f6;
+    padding: 6px 12px;
+    border-radius: 4px;
+    font-size: 12px;
+    z-index: 500;
+    display: none;
+  }
+  .toast.show { display: block; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <span class="stock-title" id="stockTitle">L2 逐笔委托明细</span>
+  <span class="sep">|</span>
+  <button class="btn btn-primary" id="btnSync" title="直接从通达信内存同步最新逐笔委托">⚡ 从通达信同步</button>
+  <label class="btn" title="打开导出的 CSV 文件">
+    📂 打开 CSV
+    <input type="file" id="fileInput" accept=".csv,.txt" style="display:none">
+  </label>
+  <span class="sep">|</span>
+  <span class="ctrl">跳转时间 <input type="text" id="jumpTime" class="sm" placeholder="10:42:00"></span>
+  <button class="btn" id="btnJump">跳</button>
+  <span class="ctrl">最小手数 <input type="number" id="minHands" class="xs" value="0" min="0"></span>
+  <span class="ctrl">筛选
+    <select id="filterSide">
+      <option value="all">全部</option>
+      <option value="B">委买(B)</option>
+      <option value="S">委卖(S)</option>
+      <option value="BC">买撤(BC)</option>
+      <option value="SC">卖撤(SC)</option>
+      <option value="cancel">全部撤单</option>
+      <option value="cancelled">被撤原单(撤)</option>
+    </select>
+  </span>
+  <span class="ctrl">昨收 <input type="number" id="preClose" class="xs" step="0.01" placeholder="自动"></span>
+  <span class="ctrl">栏数
+    <select id="colCount">
+      <option value="6" selected>6栏</option>
+      <option value="5">5栏</option>
+      <option value="4">4栏</option>
+      <option value="3">3栏</option>
+    </select>
+  </span>
+  <span class="spacer"></span>
+  <span class="c-gray" style="font-size:11px">PgUp/PgDn/滚轮 翻页 · Home/End 首尾 · 点击BC/SC定位原单</span>
+</div>
+
+<div class="stats-bar" id="statsBar">
+  <span>等待加载数据（点「⚡ 从通达信同步」或直接拖入 CSV 文件）</span>
+</div>
+
+<div class="viewport" id="viewport"></div>
+
+<div class="bottombar">
+  <span id="pageInfo">0 / 0</span>
+  <div class="progress-wrap">
+    <span id="timeStart">--:--:--</span>
+    <input type="range" id="scrubber" min="0" max="0" value="0">
+    <span id="timeEnd">--:--:--</span>
+  </div>
+  <span id="hoverDetail" class="c-yellow"></span>
+</div>
+
+<div class="dropzone" id="dropzone">松开鼠标加载 L2 逐笔委托 CSV 文件</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// Compact columnar TypedArray store — handles 2,000,000+ rows smoothly in <50MB RAM
+const Store = {
+  stock: '',
+  count: 0,
+  // Raw arrays
+  timeSec: null,    // Uint16Array (seconds since 06:00:00)
+  subSeq: null,     // Uint16Array (1-based index within same second, 0 = show HH:MM:SS)
+  priceCents: null, // Uint32Array (price * 100)
+  volHands: null,   // Uint32Array
+  oddShares: null,  // Uint8Array
+  flagCode: null,   // Uint8Array: 0=2B,1=2S,2=1B,3=1S,4=UB,5=US,6=BC,7=SC
+  cancelKind: null, // Uint8Array: 0=none, 1=撤, 2=撤p, 3=Ns
+  cancelSec: null,  // Uint16Array
+  seq: null,        // Uint32Array
+  // Filtered index array (null = show all 0..count-1)
+  viewIdx: null,
+  viewLen: 0,
+  preCloseCents: 0,
+  limitUpCents: 0,
+  limitDownCents: 0,
+  highlightOrigIdx: -1,
+};
+
+const FLAG_STR = ['2B', '2S', '1B', '1S', 'UB', 'US', 'BC', 'SC'];
+const FLAG_DISP = ['B', 'S', '1B', '1S', 'UB', 'US', 'BC', 'SC'];
+const FLAG_MAP = { '2B':0, '2S':1, '1B':2, '1S':3, 'UB':4, 'US':5, 'BC':6, 'SC':7 };
+
+let cols = 6;
+let rowsPerCol = 42;
+let pageStart = 0; // index into view (0..viewLen-1)
+
+const viewport = document.getElementById('viewport');
+const statsBar = document.getElementById('statsBar');
+const pageInfo = document.getElementById('pageInfo');
+const scrubber = document.getElementById('scrubber');
+const timeStartEl = document.getElementById('timeStart');
+const timeEndEl = document.getElementById('timeEnd');
+const hoverDetail = document.getElementById('hoverDetail');
+const toastEl = document.getElementById('toast');
+
+let toastTimer = null;
+function showToast(msg, ms = 2500) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
+
+function fmtTimeSec(t) {
+  const s = t + 6 * 3600;
+  const hh = (s / 3600) | 0;
+  const mm = ((s % 3600) / 60) | 0;
+  const ss = s % 60;
+  return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+}
+
+function parseTimeToSec(str) {
+  const p = str.trim().split(':');
+  if (p.length < 2) return -1;
+  const h = parseInt(p[0], 10), m = parseInt(p[1], 10), s = p[2] ? parseInt(p[2], 10) : 0;
+  if (isNaN(h) || isNaN(m) || isNaN(s) || h < 6 || h > 23) return -1;
+  return (h - 6) * 3600 + m * 60 + s;
+}
+
+function parseCSVText(text, stockName) {
+  const t0 = performance.now();
+  // Count newlines for exact TypedArray allocation
+  let lines = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) lines++;
+  }
+  const cap = Math.max(1, lines);
+  const timeSec = new Uint16Array(cap);
+  const subSeq = new Uint16Array(cap);
+  const priceCents = new Uint32Array(cap);
+  const volHands = new Uint32Array(cap);
+  const oddShares = new Uint8Array(cap);
+  const flagCode = new Uint8Array(cap);
+  const cancelKind = new Uint8Array(cap);
+  const cancelSec = new Uint16Array(cap);
+  const seq = new Uint32Array(cap);
+
+  let n = 0;
+  let pos = 0;
+  const len = text.length;
+  // Skip header if starts with "idx,"
+  if (text.startsWith('idx,')) {
+    const nl = text.indexOf('\n');
+    pos = nl >= 0 ? nl + 1 : len;
+  }
+
+  let prevT = 0xFFFF;
+  let curSub = 0;
+  let minP = 0xFFFFFFFF, maxP = 0;
+
+  while (pos < len) {
+    let end = text.indexOf('\n', pos);
+    if (end < 0) end = len;
+    if (end > pos) {
+      // Columns: idx,time,price,vol_hands,odd_shares,total_shares,flag,side,order_type,cancel_tag,cancel_sec,seq
+      const c1 = text.indexOf(',', pos);
+      const c2 = text.indexOf(',', c1 + 1);
+      const c3 = text.indexOf(',', c2 + 1);
+      const c4 = text.indexOf(',', c3 + 1);
+      const c5 = text.indexOf(',', c4 + 1);
+      const c6 = text.indexOf(',', c5 + 1);
+      const c7 = text.indexOf(',', c6 + 1);
+      const c8 = text.indexOf(',', c7 + 1);
+      const c9 = text.indexOf(',', c8 + 1);
+      const c10 = text.indexOf(',', c9 + 1);
+      const c11 = text.indexOf(',', c10 + 1);
+      if (c11 > 0 && c11 < end) {
+        // Fast HH:MM:SS parse
+        const h = (text.charCodeAt(c1 + 1) - 48) * 10 + (text.charCodeAt(c1 + 2) - 48);
+        const m = (text.charCodeAt(c1 + 4) - 48) * 10 + (text.charCodeAt(c1 + 5) - 48);
+        const s = (text.charCodeAt(c1 + 7) - 48) * 10 + (text.charCodeAt(c1 + 8) - 48);
+        const t = (h - 6) * 3600 + m * 60 + s;
+        timeSec[n] = t;
+        if (t !== prevT) {
+          subSeq[n] = 0; // mark as time header row
+          prevT = t;
+          curSub = 0;
+        } else {
+          curSub++;
+          subSeq[n] = curSub;
+        }
+
+        const p = Math.round(parseFloat(text.slice(c2 + 1, c3)) * 100);
+        priceCents[n] = p;
+        if (p > 0) {
+          if (p < minP) minP = p;
+          if (p > maxP) maxP = p;
+        }
+        volHands[n] = parseInt(text.slice(c3 + 1, c4), 10) || 0;
+        oddShares[n] = parseInt(text.slice(c4 + 1, c5), 10) || 0;
+
+        const fl = text.slice(c6 + 1, c7);
+        const fc = FLAG_MAP[fl] ?? 0;
+        flagCode[n] = fc;
+
+        const ctag = text.slice(c9 + 1, c10);
+        const csec = parseInt(text.slice(c10 + 1, c11), 10) || 0;
+        cancelSec[n] = csec;
+        if (ctag === '撤') cancelKind[n] = 1;
+        else if (ctag === '撤p') cancelKind[n] = 2;
+        else if (csec > 0) cancelKind[n] = 3;
+        else cancelKind[n] = 0;
+
+        seq[n] = parseInt(text.slice(c11 + 1, end), 10) || 0;
+        n++;
+      }
+    }
+    pos = end + 1;
+  }
+
+  Store.stock = stockName || Store.stock || 'L2 逐笔委托';
+  Store.count = n;
+  Store.timeSec = timeSec.subarray(0, n);
+  Store.subSeq = subSeq.subarray(0, n);
+  Store.priceCents = priceCents.subarray(0, n);
+  Store.volHands = volHands.subarray(0, n);
+  Store.oddShares = oddShares.subarray(0, n);
+  Store.flagCode = flagCode.subarray(0, n);
+  Store.cancelKind = cancelKind.subarray(0, n);
+  Store.cancelSec = cancelSec.subarray(0, n);
+  Store.seq = seq.subarray(0, n);
+  Store.highlightOrigIdx = -1;
+
+  // Estimate preClose / limitUp / limitDown from min/max if user hasn't set preClose
+  const preInput = document.getElementById('preClose');
+  if (minP < 0xFFFFFFFF && maxP > minP) {
+    // If maxP/minP ~= 1.1/0.9 (1.222) or 1.2/0.8 (1.5), midpoint is exact preClose!
+    const ratio = maxP / minP;
+    if (ratio > 1.20 && ratio < 1.25 || ratio > 1.47 && ratio < 1.53) {
+      Store.limitDownCents = minP;
+      Store.limitUpCents = maxP;
+      if (!preInput.value) {
+        Store.preCloseCents = Math.round((minP + maxP) / 2);
+        preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
+      }
+    } else if (!preInput.value) {
+      Store.preCloseCents = priceCents[0] || 0;
+      preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
+    }
+  }
+
+  document.getElementById('stockTitle').textContent = `${Store.stock} 逐笔委托明细`;
+  applyFilter(true);
+  const dt = Math.round(performance.now() - t0);
+  showToast(`已加载 ${Store.stock} 共 ${n.toLocaleString()} 笔（解析耗时 ${dt}ms）`);
+}
+
+function applyFilter(jumpEnd = false) {
+  const minH = parseInt(document.getElementById('minHands').value, 10) || 0;
+  const fSide = document.getElementById('filterSide').value;
+  const preVal = parseFloat(document.getElementById('preClose').value);
+  if (!isNaN(preVal) && preVal > 0) {
+    Store.preCloseCents = Math.round(preVal * 100);
+  }
+
+  const n = Store.count;
+  if (minH <= 0 && fSide === 'all') {
+    Store.viewIdx = null;
+    Store.viewLen = n;
+  } else {
+    const tmp = new Uint32Array(n);
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      if (minH > 0 && Store.volHands[i] < minH) continue;
+      const fc = Store.flagCode[i];
+      if (fSide === 'B' && !(fc === 0 || fc === 2 || fc === 4)) continue;
+      if (fSide === 'S' && !(fc === 1 || fc === 3 || fc === 5)) continue;
+      if (fSide === 'BC' && fc !== 6) continue;
+      if (fSide === 'SC' && fc !== 7) continue;
+      if (fSide === 'cancel' && !(fc === 6 || fc === 7)) continue;
+      if (fSide === 'cancelled' && !(Store.cancelKind[i] === 1 || Store.cancelKind[i] === 2)) continue;
+      tmp[k++] = i;
+    }
+    Store.viewIdx = tmp.subarray(0, k);
+    Store.viewLen = k;
+  }
+
+  updateStats();
+  const cap = pageCap();
+  if (jumpEnd) {
+    pageStart = Math.max(0, Store.viewLen - cap);
+  } else if (pageStart >= Store.viewLen) {
+    pageStart = Math.max(0, Store.viewLen - cap);
+  }
+  scrubber.max = Math.max(0, Store.viewLen - 1);
+  render();
+}
+
+function updateStats() {
+  const n = Store.viewLen;
+  if (n === 0) {
+    statsBar.innerHTML = '<span>无符合条件的逐笔数据</span>';
+    timeStartEl.textContent = '--:--:--';
+    timeEndEl.textContent = '--:--:--';
+    return;
+  }
+  let bCnt = 0, sCnt = 0, bcCnt = 0, scCnt = 0;
+  let bVol = 0, sVol = 0, bcVol = 0, scVol = 0;
+  const idx = Store.viewIdx;
+  const fcArr = Store.flagCode;
+  const vArr = Store.volHands;
+  for (let i = 0; i < n; i++) {
+    const r = idx ? idx[i] : i;
+    const fc = fcArr[r];
+    const v = vArr[r];
+    if (fc === 6) { bcCnt++; bcVol += v; }
+    else if (fc === 7) { scCnt++; scVol += v; }
+    else if (fc === 0 || fc === 2 || fc === 4) { bCnt++; bVol += v; }
+    else { sCnt++; sVol += v; }
+  }
+  const firstR = idx ? idx[0] : 0;
+  const lastR = idx ? idx[n - 1] : n - 1;
+  const t1 = fmtTimeSec(Store.timeSec[firstR]);
+  const t2 = fmtTimeSec(Store.timeSec[lastR]);
+  timeStartEl.textContent = t1;
+  timeEndEl.textContent = t2;
+  statsBar.innerHTML = `
+    <span>时段: <b class="c-white">${t1} ~ ${t2}</b></span>
+    <span>显示: <b class="c-yellow">${n.toLocaleString()}</b> / ${Store.count.toLocaleString()} 笔</span>
+    <span>委买: <b class="c-red">${bCnt.toLocaleString()}</b>笔 (${(bVol/100).toFixed(1)}万股)</span>
+    <span>委卖: <b class="c-green">${sCnt.toLocaleString()}</b>笔 (${(sVol/100).toFixed(1)}万股)</span>
+    <span>买撤: <b class="c-cyan">${bcCnt.toLocaleString()}</b>笔 (${(bcVol/100).toFixed(1)}万股)</span>
+    <span>卖撤: <b class="c-cyan">${scCnt.toLocaleString()}</b>笔 (${(scVol/100).toFixed(1)}万股)</span>
+  `;
+}
+
+function recalcLayout() {
+  cols = parseInt(document.getElementById('colCount').value, 10) || 6;
+  viewport.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+  rowsPerCol = Math.max(10, Math.floor(viewport.clientHeight / 20));
+}
+
+function pageCap() {
+  return cols * rowsPerCol;
+}
+
+function render() {
+  recalcLayout();
+  const cap = pageCap();
+  const vLen = Store.viewLen;
+  if (pageStart < 0) pageStart = 0;
+  if (pageStart > Math.max(0, vLen - 1)) pageStart = Math.max(0, vLen - cap);
+
+  const pre = Store.preCloseCents;
+  const limUp = Store.limitUpCents;
+  const limDn = Store.limitDownCents;
+  const idx = Store.viewIdx;
+
+  let html = '';
+  for (let c = 0; c < cols; c++) {
+    html += '<div class="col">';
+    for (let r = 0; r < rowsPerCol; r++) {
+      const vi = pageStart + c * rowsPerCol + r;
+      if (vi >= vLen) break;
+      const i = idx ? idx[vi] : vi;
+      const t = Store.timeSec[i];
+      const sub = Store.subSeq[i];
+      const p = Store.priceCents[i];
+      const vol = Store.volHands[i];
+      const odd = Store.oddShares[i];
+      const fc = Store.flagCode[i];
+      const ck = Store.cancelKind[i];
+      const csec = Store.cancelSec[i];
+
+      // Column 1: Time or SubSeq + CancelTag (exact Tongdaxin style)
+      let seqHTML = '';
+      if (sub === 0 || (c === 0 && r === 0)) {
+        seqHTML = `<span class="seq-time">${fmtTimeSec(t)}</span>`;
+      } else {
+        let tagHTML = '';
+        if (ck === 1) tagHTML = '<span class="seq-tag">撤</span>';
+        else if (ck === 2) tagHTML = '<span class="seq-tag">撤p</span>';
+        else if (ck === 3 && csec <= 15) tagHTML = `<span class="seq-tag sec">${csec}s</span>`;
+        seqHTML = `<span class="seq-num">${sub}</span>${tagHTML}`;
+      }
+
+      // Column 2: Price (red above preClose, green below, white equal; arrow on limit up/down)
+      let pCls = 'c-white';
+      if (p > 0 && pre > 0) {
+        if (p > pre) pCls = 'c-red';
+        else if (p < pre) pCls = 'c-green';
+      }
+      let pStr = p > 0 ? (p / 100).toFixed(2) : '';
+      if (p > 0 && limUp > 0 && p >= limUp) pStr += '↑';
+      else if (p > 0 && limDn > 0 && p <= limDn) pStr += '↓';
+
+      // Column 3: Volume (purple >= 500手, cyan >= 50手, else side color)
+      let vCls = (fc === 0 || fc === 2 || fc === 4) ? 'c-red' : (fc === 1 || fc === 3 || fc === 5) ? 'c-green' : 'c-cyan';
+      if (vol >= 500) vCls = 'c-purple';
+      else if (vol >= 50) vCls = 'c-cyan';
+      const vStr = odd > 0 ? (vol > 0 ? `${vol}+` : `.${odd}`) : String(vol);
+
+      // Column 4: Flag (B red, S green, BC/SC gray-cyan)
+      let fCls = 'c-gray';
+      if (fc === 0 || fc === 2 || fc === 4) fCls = 'c-red';
+      else if (fc === 1 || fc === 3 || fc === 5) fCls = 'c-green';
+      else fCls = 'c-gray';
+
+      const hl = (i === Store.highlightOrigIdx) ? ' hl' : '';
+      html += `<div class="row${hl}" data-i="${i}">` +
+        `<span class="cell-seq">${seqHTML}</span>` +
+        `<span class="cell-price ${pCls}">${pStr}</span>` +
+        `<span class="cell-vol ${vCls}">${vStr}</span>` +
+        `<span class="cell-flag ${fCls}">${FLAG_DISP[fc]}</span>` +
+        `</div>`;
+    }
+    html += '</div>';
+  }
+  viewport.innerHTML = html;
+
+  const endVi = Math.min(vLen, pageStart + cap);
+  pageInfo.textContent = vLen > 0
+    ? `第 ${(pageStart + 1).toLocaleString()} ~ ${endVi.toLocaleString()} / ${vLen.toLocaleString()} 笔`
+    : '0 / 0';
+  scrubber.value = pageStart;
+}
+
+// Click row: show full detail; if BC/SC, jump to original order seq!
+viewport.addEventListener('click', (e) => {
+  const row = e.target.closest('.row');
+  if (!row) return;
+  const i = parseInt(row.dataset.i, 10);
+  const fc = Store.flagCode[i];
+  const s = Store.seq[i];
+  const csec = Store.cancelSec[i];
+  const p = (Store.priceCents[i] / 100).toFixed(2);
+  const shares = Store.volHands[i] * 100 + Store.oddShares[i];
+  hoverDetail.textContent =
+    `#${i} | ${fmtTimeSec(Store.timeSec[i])} | 价=${p} | ${Store.volHands[i]}手(${shares}股) | ${FLAG_STR[fc]} | Seq=${s}` +
+    (csec > 0 ? ` | 撤单耗时=${csec}s` : '');
+
+  if (fc === 6 || fc === 7) {
+    // Binary/linear search backwards for original order with matching seq
+    let found = -1;
+    for (let j = i - 1; j >= 0; j--) {
+      if (Store.seq[j] === s && Store.flagCode[j] < 6) {
+        found = j;
+        break;
+      }
+    }
+    if (found >= 0) {
+      Store.highlightOrigIdx = found;
+      // Locate in current view
+      if (!Store.viewIdx) {
+        pageStart = Math.max(0, found - Math.floor(rowsPerCol / 2));
+      } else {
+        const vi = Store.viewIdx.indexOf(found);
+        if (vi >= 0) pageStart = Math.max(0, vi - Math.floor(rowsPerCol / 2));
+      }
+      render();
+      showToast(`已定位原委托 #${found} (${fmtTimeSec(Store.timeSec[found])}, Seq=${s}, 撤单耗时 ${csec}s)`);
+    } else {
+      showToast(`未在当前已加载区间找到原委托 Seq=${s}（可能早于 ${timeStartEl.textContent}）`);
+    }
+  } else {
+    Store.highlightOrigIdx = i;
+    render();
+  }
+});
+
+// Keyboard navigation — identical to Tongdaxin!
+window.addEventListener('keydown', (e) => {
+  if (document.activeElement && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) {
+    if (e.key === 'Enter' && document.activeElement.id === 'jumpTime') jumpToTime();
+    return;
+  }
+  const cap = pageCap();
+  if (e.key === 'PageDown' || e.key === ' ') {
+    e.preventDefault();
+    pageStart = Math.min(Math.max(0, Store.viewLen - cap), pageStart + cap);
+    render();
+  } else if (e.key === 'PageUp') {
+    e.preventDefault();
+    pageStart = Math.max(0, pageStart - cap);
+    render();
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    pageStart = Math.min(Math.max(0, Store.viewLen - cap), pageStart + rowsPerCol);
+    render();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    pageStart = Math.max(0, pageStart - rowsPerCol);
+    render();
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    pageStart = 0;
+    render();
+  } else if (e.key === 'End') {
+    e.preventDefault();
+    pageStart = Math.max(0, Store.viewLen - cap);
+    render();
+  }
+});
+
+// Mouse wheel flips page/column smoothly
+viewport.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const cap = pageCap();
+  const step = Math.abs(e.deltaY) > 60 ? cap : rowsPerCol;
+  if (e.deltaY > 0) {
+    pageStart = Math.min(Math.max(0, Store.viewLen - cap), pageStart + step);
+  } else {
+    pageStart = Math.max(0, pageStart - step);
+  }
+  render();
+}, { passive: false });
+
+scrubber.addEventListener('input', () => {
+  pageStart = parseInt(scrubber.value, 10) || 0;
+  render();
+});
+
+function jumpToTime() {
+  const target = parseTimeToSec(document.getElementById('jumpTime').value);
+  if (target < 0 || Store.viewLen === 0) return;
+  // Binary search in view
+  let lo = 0, hi = Store.viewLen - 1, ans = hi;
+  const idx = Store.viewIdx;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = Store.timeSec[idx ? idx[mid] : mid];
+    if (t >= target) { ans = mid; hi = mid - 1; }
+    else lo = mid + 1;
+  }
+  pageStart = ans;
+  Store.highlightOrigIdx = idx ? idx[ans] : ans;
+  render();
+  showToast(`已跳转到 ${fmtTimeSec(Store.timeSec[Store.highlightOrigIdx])}`);
+}
+
+document.getElementById('btnJump').addEventListener('click', jumpToTime);
+document.getElementById('minHands').addEventListener('change', () => applyFilter(false));
+document.getElementById('filterSide').addEventListener('change', () => applyFilter(false));
+document.getElementById('preClose').addEventListener('change', () => { applyFilter(false); });
+document.getElementById('colCount').addEventListener('change', () => render());
+window.addEventListener('resize', () => render());
+
+// Local file picker & drag-drop
+function loadFile(file) {
+  if (!file) return;
+  showToast(`正在读取 ${file.name} (${(file.size/1024/1024).toFixed(1)} MB)...`, 10000);
+  const reader = new FileReader();
+  reader.onload = () => parseCSVText(reader.result, file.name.replace(/\.csv$/i, ''));
+  reader.readAsText(file, 'utf-8');
+}
+document.getElementById('fileInput').addEventListener('change', (e) => loadFile(e.target.files[0]));
+const dropzone = document.getElementById('dropzone');
+window.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('show'); });
+window.addEventListener('dragleave', (e) => { if (e.target === dropzone) dropzone.classList.remove('show'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('show');
+  if (e.dataTransfer.files.length > 0) loadFile(e.dataTransfer.files[0]);
+});
+
+// Live sync from local tdx-cli --serve API
+async function syncFromTdx() {
+  const btn = document.getElementById('btnSync');
+  btn.disabled = true;
+  btn.textContent = '⏳ 正在读取通达信内存...';
+  try {
+    const resp = await fetch('/api/l2.csv');
+    if (!resp.ok) {
+      const msg = await resp.text();
+      throw new Error(msg || `HTTP ${resp.status}`);
+    }
+    const stock = decodeURIComponent(resp.headers.get('X-Tdx-Stock') || '');
+    const text = await resp.text();
+    parseCSVText(text, stock);
+  } catch (err) {
+    showToast('同步失败（请通过 tdx-cli l2 --serve 启动，或直接拖入 CSV）：' + err.message, 5000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚡ 从通达信同步';
+  }
+}
+document.getElementById('btnSync').addEventListener('click', syncFromTdx);
+
+// Auto-load on startup if served by tdx-cli l2 --serve
+if (location.protocol.startsWith('http')) {
+  syncFromTdx();
+}
+</script>
+</body>
+</html>

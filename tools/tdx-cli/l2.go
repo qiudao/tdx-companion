@@ -2,10 +2,12 @@ package main
 
 import (
 	"compress/gzip"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +16,9 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed l2_viewer.html
+var l2ViewerHTML []byte
 
 func findRunningWindowsVM() string {
 	out, err := exec.Command("/usr/local/bin/prlctl", "list", "-a", "-f").Output()
@@ -78,12 +83,19 @@ type L2SummaryResp struct {
 func cmdL2(c *Client, args []string) error {
 	fs := flag.NewFlagSet("l2", flag.ContinueOnError)
 	outPath := fs.String("out", "", "导出完整 CSV 文件路径（如 /tmp/000158_l2.csv）")
+	serve := fs.Bool("serve", false, "启动本地 HTML 复盘页（通达信 6 栏风格，支持一键同步）")
+	port := fs.Int("port", 19878, "--serve 监听端口（默认 19878）")
+	noOpen := fs.Bool("no-open", false, "--serve 时不自动打开浏览器")
 	start := fs.String("start", "", "起始时间 HH:MM:SS（可选）")
 	end := fs.String("end", "", "截止时间 HH:MM:SS（可选）")
 	limit := fs.Int("limit", 0, "最多输出条数（默认：CSV 全量，终端预览 30 条）")
 	asJSON := fs.Bool("json", false, "JSON 格式输出")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *serve {
+		return serveL2Viewer(c, *port, !*noOpen)
 	}
 
 	t0 := time.Now()
@@ -278,7 +290,94 @@ func cmdL2(c *Client, args []string) error {
 				o.Idx, o.Time, o.Price, volStr, o.Flag, o.CancelTag, o.Seq)
 		}
 	} else {
-		fmt.Println("\n提示: 加 --out /tmp/l2.csv 可一键导出全量 CSV，或加 --start 10:42:00 --end 10:42:01 查看指定时段明细。")
+		fmt.Println("\n提示: 加 --serve 打开通达信风格 HTML 复盘页，或加 --out /tmp/l2.csv 导出全量 CSV。")
 	}
 	return nil
+}
+
+func serveL2Viewer(c *Client, port int, openBrowser bool) error {
+	httpClient := &http.Client{Timeout: 60 * time.Second}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(l2ViewerHTML)
+	})
+	mux.HandleFunc("/api/l2.csv", func(w http.ResponseWriter, r *http.Request) {
+		vmName := findRunningWindowsVM()
+		if vmName != "" {
+			winTmp := `C:\Windows\Temp\tdx_l2_serve.csv.gz`
+			endpoint := c.BaseURL + "/data/l2-orders?format=csv&save=" + url.QueryEscape(winTmp)
+			resp, err := httpClient.Get(endpoint)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			if resp.StatusCode != 200 {
+				http.Error(w, string(body), resp.StatusCode)
+				return
+			}
+			var saveRes struct {
+				OK    bool   `json:"ok"`
+				Err   string `json:"err"`
+				Stock string `json:"stock"`
+			}
+			_ = json.Unmarshal(body, &saveRes)
+			if !saveRes.OK {
+				http.Error(w, saveRes.Err, http.StatusNotFound)
+				return
+			}
+			psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
+			cmd := exec.Command("/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if err := cmd.Start(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("X-Tdx-Stock", url.QueryEscape(saveRes.Stock))
+			_, _ = io.Copy(w, stdout)
+			_ = cmd.Wait()
+			return
+		}
+
+		// Fallback direct HTTP
+		req, _ := http.NewRequest("GET", c.BaseURL+"/data/l2-orders?format=csv", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		if ce := resp.Header.Get("Content-Encoding"); ce != "" {
+			w.Header().Set("Content-Encoding", ce)
+		}
+		w.Header().Set("X-Tdx-Stock", url.QueryEscape(resp.Header.Get("X-Tdx-Stock")))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	})
+
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	pageURL := "http://" + addr + "/"
+	fmt.Printf("L2 逐笔委托复盘页已启动: %s (Ctrl+C 退出)\n", pageURL)
+	if openBrowser {
+		_ = exec.Command("open", pageURL).Start()
+	}
+	return http.Serve(ln, mux)
 }

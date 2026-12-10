@@ -34,6 +34,7 @@ func usage() {
     --zxg           仅关注自选股
   tdx-cli trade <subcmd>                交易网关 (health|assets|orders|capacity|submit|cancel)
   tdx-cli l2 [flags]                    直接从通达信内存读取当前股完整 L2 逐笔委托
+    --serve         启动通达信 6 栏风格 HTML 复盘页（默认 http://127.0.0.1:19878）
     --out path      导出全量 CSV 文件（gzip 传输，秒级导出百万条）
     --start str     起始时间 HH:MM:SS
     --end str       截止时间 HH:MM:SS
