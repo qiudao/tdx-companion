@@ -1117,7 +1117,7 @@ function parseCSVText(text, stockName) {
   }
 
   let prevT = 0xFFFF, curSub = 0;
-  let minP = 0xFFFFFFFF, maxP = 0;
+  const priceFreq = new Map(); // count frequency of 2B/2S prices to ignore any single exotic/outlier price
 
   while (pos < len) {
     let end = text.indexOf('\n', pos);
@@ -1145,10 +1145,13 @@ function parseCSVText(text, stockName) {
 
         const p = Math.round(parseFloat(text.slice(c2 + 1, c3)) * 100);
         priceCents[n] = p;
-        if (p > 0) { if (p < minP) minP = p; if (p > maxP) maxP = p; }
         volHands[n] = parseInt(text.slice(c3 + 1, c4), 10) || 0;
         oddShares[n] = parseInt(text.slice(c4 + 1, c5), 10) || 0;
-        flagCode[n] = FLAG_MAP[text.slice(c6 + 1, c7)] ?? 0;
+        const fc = FLAG_MAP[text.slice(c6 + 1, c7)] ?? 0;
+        flagCode[n] = fc;
+        if (p > 0 && (fc === 0 || fc === 1)) {
+          priceFreq.set(p, (priceFreq.get(p) || 0) + 1);
+        }
 
         const ctag = text.slice(c9 + 1, c10);
         const csec = parseInt(text.slice(c10 + 1, c11), 10) || 0;
@@ -1174,21 +1177,36 @@ function parseCSVText(text, stockName) {
   Store.seq = seq.subarray(0, n);
   Store.highlightOrigIdx = -1;
 
+  // Robustly detect limitDown / limitUp (ignore single-record outliers with freq < 5)
+  let minP = 0xFFFFFFFF, maxP = 0;
+  for (const [p, cnt] of priceFreq.entries()) {
+    if (cnt >= 5) {
+      if (p < minP) minP = p;
+      if (p > maxP) maxP = p;
+    }
+  }
   const preInput = document.getElementById('preClose');
   Store.limitDownCents = 0; Store.limitUpCents = 0;
+  let solvedPre = 0;
   if (minP < 0xFFFFFFFF && maxP > minP) {
-    const ratio = maxP / minP;
-    if ((ratio > 1.20 && ratio < 1.25) || (ratio > 1.47 && ratio < 1.53)) {
-      Store.limitDownCents = minP;
-      Store.limitUpCents = maxP;
-      if (!preInput.value) {
-        Store.preCloseCents = Math.round((minP + maxP) / 2);
-        preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
+    // Exact A-share limit-up/down solver (supports 10%, 20%, 5% ST, 30% BSE)
+    const mid = Math.floor((minP + maxP) / 2);
+    for (const rate of [0.10, 0.20, 0.05, 0.30]) {
+      for (let dc = -2; dc <= 2; dc++) {
+        const c = mid + dc;
+        if (Math.round(c * (1 + rate)) === maxP && Math.round(c * (1 - rate)) === minP) {
+          solvedPre = c;
+          Store.limitDownCents = minP;
+          Store.limitUpCents = maxP;
+          break;
+        }
       }
-    } else if (!preInput.value) {
-      Store.preCloseCents = priceCents[0] || 0;
-      preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
+      if (solvedPre > 0) break;
     }
+  }
+  if (!preInput.value) {
+    Store.preCloseCents = solvedPre > 0 ? solvedPre : (priceCents[0] || 0);
+    preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
   }
 
   document.getElementById('stockTitle').textContent = `${Store.stock} 逐笔回放`;
