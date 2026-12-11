@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -298,8 +299,30 @@ func cmdL2(c *Client, args []string) error {
 	return nil
 }
 
+func isMountPoint(path, parent string) bool {
+	var st1, st2 syscall.Stat_t
+	if err := syscall.Stat(path, &st1); err != nil {
+		return false
+	}
+	if err := syscall.Stat(parent, &st2); err != nil {
+		return false
+	}
+	return st1.Dev != st2.Dev
+}
+
 func l2CacheDir() string {
+	if env := strings.TrimSpace(os.Getenv("TDX_L2_CACHE_DIR")); env != "" {
+		_ = os.MkdirAll(env, 0755)
+		return env
+	}
 	home, _ := os.UserHomeDir()
+	gdriveRoot := filepath.Join(home, "GoogleDrive")
+	if isMountPoint(gdriveRoot, home) {
+		dir := filepath.Join(gdriveRoot, "AntigravityArchive", "02-Trading-and-Research", "tdx_l2_cache")
+		if err := os.MkdirAll(dir, 0755); err == nil {
+			return dir
+		}
+	}
 	dir := filepath.Join(home, ".tdx_local_data", "l2_cache")
 	_ = os.MkdirAll(dir, 0755)
 	return dir
