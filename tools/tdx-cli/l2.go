@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	_ "embed"
@@ -105,6 +106,188 @@ func fmtL2Price(p float64) string {
 		return fmt.Sprintf("%.3f", p)
 	}
 	return fmt.Sprintf("%.2f", p)
+}
+
+// inspectGzipL2TimeSpan reads first & last timestamp from an archived .csv.gz L2 file.
+func inspectGzipL2TimeSpan(gzPath string) (firstTime, lastTime string, rowCount int, ok bool) {
+	f, err := os.Open(gzPath)
+	if err != nil {
+		return "", "", 0, false
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return "", "", 0, false
+	}
+	defer gz.Close()
+	sc := bufio.NewScanner(gz)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	if !sc.Scan() { // header
+		return "", "", 0, false
+	}
+	for sc.Scan() {
+		line := sc.Text()
+		c1 := strings.IndexByte(line, ',')
+		if c1 < 0 || c1+9 > len(line) {
+			continue
+		}
+		t := line[c1+1 : c1+9]
+		if rowCount == 0 {
+			firstTime = t
+		}
+		lastTime = t
+		rowCount++
+	}
+	return firstTime, lastTime, rowCount, rowCount > 0
+}
+
+// csvPayloadAfterIdx strips the leading "idx," column from a raw CSV row ("123,09:15:00,..." -> "09:15:00,...").
+func csvPayloadAfterIdx(line string) (timeStr, payload string, ok bool) {
+	c1 := strings.IndexByte(line, ',')
+	if c1 < 0 || c1+9 > len(line) {
+		return "", "", false
+	}
+	return line[c1+1 : c1+9], line[c1+1:], true
+}
+
+// stitchMorningAndAfternoonL2 losslessly prepends morning rows (< pmFirstTime, plus deduplicated boundary-second rows)
+// onto an afternoon 1.6M-capped capture, re-indexing idx 0..N-1 so mega-turnover (>120亿) stocks have 100% 09:15~15:00 coverage.
+func stitchMorningAndAfternoonL2(amGzPath, pmGzPath, dstGzPath string) (mergedRows int, firstT, lastT string, bytesWritten int64, err error) {
+	// 1. Inspect afternoon first timestamp and collect exact boundary-second payloads to prevent duplicates
+	pmFile, err := os.Open(pmGzPath)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+	pmGz, err := gzip.NewReader(pmFile)
+	if err != nil {
+		pmFile.Close()
+		return 0, "", "", 0, err
+	}
+	pmBoundarySet := map[string]bool{}
+	pmFirstT := ""
+	scPM := bufio.NewScanner(pmGz)
+	scPM.Buffer(make([]byte, 64*1024), 1024*1024)
+	_ = scPM.Scan() // header
+	for scPM.Scan() {
+		t, payload, ok := csvPayloadAfterIdx(scPM.Text())
+		if !ok {
+			continue
+		}
+		if pmFirstT == "" {
+			pmFirstT = t
+		}
+		if t == pmFirstT {
+			pmBoundarySet[payload] = true
+		} else {
+			break
+		}
+	}
+	_ = pmGz.Close()
+	_ = pmFile.Close()
+
+	if pmFirstT == "" {
+		return 0, "", "", 0, fmt.Errorf("empty afternoon gzip: %s", pmGzPath)
+	}
+
+	outTmp := dstGzPath + ".stitch.tmp"
+	outF, err := os.Create(outTmp)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+	gzW, _ := gzip.NewWriterLevel(outF, gzip.BestSpeed)
+	bw := bufio.NewWriterSize(gzW, 512*1024)
+	_, _ = bw.WriteString("idx,time,price,vol_hands,odd_shares,total_shares,flag,side,order_type,cancel_tag,cancel_sec,seq\n")
+
+	writePayload := func(t, payload string) {
+		if mergedRows == 0 {
+			firstT = t
+		}
+		lastT = t
+		_, _ = bw.WriteString(strconv.Itoa(mergedRows))
+		_ = bw.WriteByte(',')
+		_, _ = bw.WriteString(payload)
+		_ = bw.WriteByte('\n')
+		mergedRows++
+	}
+
+	// 2. Stream morning file up to pmFirstTime
+	amFile, err := os.Open(amGzPath)
+	if err != nil {
+		_ = outF.Close()
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	amGz, err := gzip.NewReader(amFile)
+	if err != nil {
+		amFile.Close()
+		_ = outF.Close()
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	scAM := bufio.NewScanner(amGz)
+	scAM.Buffer(make([]byte, 64*1024), 1024*1024)
+	_ = scAM.Scan() // header
+	for scAM.Scan() {
+		t, payload, ok := csvPayloadAfterIdx(scAM.Text())
+		if !ok {
+			continue
+		}
+		if t < pmFirstT {
+			writePayload(t, payload)
+		} else if t == pmFirstT {
+			if !pmBoundarySet[payload] {
+				writePayload(t, payload)
+			}
+		} else {
+			break
+		}
+	}
+	_ = amGz.Close()
+	_ = amFile.Close()
+
+	// 3. Stream entire afternoon file
+	pmFile2, err := os.Open(pmGzPath)
+	if err != nil {
+		_ = outF.Close()
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	pmGz2, err := gzip.NewReader(pmFile2)
+	if err != nil {
+		pmFile2.Close()
+		_ = outF.Close()
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	scPM2 := bufio.NewScanner(pmGz2)
+	scPM2.Buffer(make([]byte, 64*1024), 1024*1024)
+	_ = scPM2.Scan() // header
+	for scPM2.Scan() {
+		t, payload, ok := csvPayloadAfterIdx(scPM2.Text())
+		if !ok {
+			continue
+		}
+		writePayload(t, payload)
+	}
+	_ = pmGz2.Close()
+	_ = pmFile2.Close()
+
+	_ = bw.Flush()
+	_ = gzW.Close()
+	if err := outF.Close(); err != nil {
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	st, err := os.Stat(outTmp)
+	if err != nil {
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	if err := os.Rename(outTmp, dstGzPath); err != nil {
+		_ = os.Remove(outTmp)
+		return 0, "", "", 0, err
+	}
+	return mergedRows, firstT, lastT, st.Size(), nil
 }
 
 func ensureFullDayLoaded(c *Client, httpClient *http.Client) {
@@ -227,6 +410,28 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 			_ = os.Remove(tmpLocal)
 			return nil, waitErr
 		}
+		// If new post-close capture truncated early morning (>09:15:05 due to 1.6M TDX cap) and outPath already holds an earlier morning snapshot, stitch them losslessly!
+		if strings.HasSuffix(strings.ToLower(outPath), ".gz") && saveRes.FirstTime > "09:15:05" {
+			if amFirst, _, amRows, ok := inspectGzipL2TimeSpan(outPath); ok && amRows > 0 && amFirst < saveRes.FirstTime {
+				mRows, mFirst, mLast, mBytes, mErr := stitchMorningAndAfternoonL2(outPath, tmpLocal, outPath)
+				_ = os.Remove(tmpLocal)
+				if mErr == nil {
+					fmt.Printf("   🔗 已无损拼接午盘早段 (%s 起) + 收盘段 (%s 起) -> 合计 %d 笔 (%s~%s)\n",
+						amFirst, saveRes.FirstTime, mRows, mFirst, mLast)
+					return &l2ExportStats{
+						Stock:      saveRes.Stock,
+						TotalInMem: saveRes.TotalInMem,
+						Written:    mRows,
+						FirstTime:  mFirst,
+						LastTime:   mLast,
+						Bytes:      mBytes,
+						ScanMs:     saveRes.ScanMs,
+						WriteMs:    saveRes.WriteMs,
+					}, nil
+				}
+			}
+		}
+
 		if err := os.Rename(tmpLocal, outPath); err != nil {
 			_ = os.Remove(tmpLocal)
 			return nil, err
@@ -331,6 +536,135 @@ type batchTarget struct {
 	Kind string // "股票" | "ETF"
 }
 
+type emFenShiResp struct {
+	Data *struct {
+		Total int     `json:"tc"`
+		CP    int64   `json:"cp"`
+		Rows  []struct {
+			T  int     `json:"t"`
+			P  int64   `json:"p"`
+			V  float64 `json:"v"`
+			BS int     `json:"bs"`
+		} `json:"data"`
+	} `json:"data"`
+}
+
+// archiveCompanionTradesGzip fetches full-day (09:15~15:30) tick executions (外盘B / 内盘S / 竞价N + 精确昨收)
+// and writes <YYYYMMDD>_<stock>_trades.csv.gz alongside the L2 order archive.
+func archiveCompanionTradesGzip(tdxKey, outTradesGzPath string) (written int, turnoverYi float64, err error) {
+	if len(tdxKey) != 7 {
+		return 0, 0, fmt.Errorf("invalid 7-char key: %s", tdxKey)
+	}
+	emMkt := "0"
+	if tdxKey[0] == '1' {
+		emMkt = "1"
+	}
+	code := tdxKey[1:]
+	hc := &http.Client{Timeout: 15 * time.Second}
+
+	type rawTick struct {
+		T  int
+		P  int64
+		V  float64
+		BS int
+	}
+	var all []rawTick
+	var cpRaw int64
+	for page := 0; page < 5; page++ {
+		u := fmt.Sprintf("https://push2ex.eastmoney.com/getStockFenShi?pagesize=6000&ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wzfscj&pageindex=%d&id=%s&sort=1&ft=1&code=%s&market=%s",
+			page, code, code, emMkt)
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			return 0, 0, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := hc.Do(req)
+		if err != nil {
+			return 0, 0, err
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return 0, 0, err
+		}
+		var parsed emFenShiResp
+		if err := json.Unmarshal(body, &parsed); err != nil || parsed.Data == nil {
+			break
+		}
+		cpRaw = parsed.Data.CP
+		if len(parsed.Data.Rows) == 0 {
+			break
+		}
+		for _, r := range parsed.Data.Rows {
+			all = append(all, rawTick{T: r.T, P: r.P, V: r.V, BS: r.BS})
+		}
+		if len(all) >= parsed.Data.Total {
+			break
+		}
+	}
+	if len(all) == 0 {
+		return 0, 0, fmt.Errorf("empty tick trades for %s", code)
+	}
+
+	tmp := outTradesGzPath + ".tmp"
+	_ = os.MkdirAll(filepath.Dir(outTradesGzPath), 0755)
+	f, err := os.Create(tmp)
+	if err != nil {
+		return 0, 0, err
+	}
+	gz, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
+	bw := bufio.NewWriterSize(gz, 256*1024)
+	_, _ = bw.WriteString("idx,time,price,vol_hands,odd_shares,total_shares,bs_flag,phase,pre_close\n")
+
+	preStr := fmtL2Price(float64(cpRaw) / 1000.0)
+	var totAmt float64
+	for i, r := range all {
+		hh := r.T / 10000
+		mm := (r.T / 100) % 100
+		ss := r.T % 100
+		tStr := fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
+		pVal := float64(r.P) / 1000.0
+		pStr := fmtL2Price(pVal)
+		totSh := int64(math.Round(r.V * 100.0))
+		hands := totSh / 100
+		odd := totSh % 100
+		bsFlag := "N"
+		if r.BS == 2 {
+			bsFlag = "B"
+		} else if r.BS == 1 {
+			bsFlag = "S"
+		}
+		phase := "continuous"
+		switch {
+		case r.T < 92500:
+			phase = "pre_auction"
+		case r.T < 93000:
+			phase = "open_auction"
+		case r.T >= 145700 && r.T <= 150010:
+			phase = "close_auction"
+		case r.T > 150010:
+			phase = "after_hours"
+		}
+		if phase == "open_auction" || phase == "continuous" || phase == "close_auction" {
+			totAmt += pVal * float64(totSh)
+		}
+		fmt.Fprintf(bw, "%d,%s,%s,%d,%d,%d,%s,%s,%s\n",
+			i, tStr, pStr, hands, odd, totSh, bsFlag, phase, preStr)
+		written++
+	}
+	_ = bw.Flush()
+	_ = gz.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return 0, 0, err
+	}
+	if err := os.Rename(tmp, outTradesGzPath); err != nil {
+		_ = os.Remove(tmp)
+		return 0, 0, err
+	}
+	return written, totAmt / 1e8, nil
+}
+
 func classifyWatchlistKey(key string) string {
 	if len(key) != 7 {
 		return ""
@@ -382,13 +716,35 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		}
 		fname := fmt.Sprintf("%s_%s.csv.gz", dateStr, safe)
 		outPath := filepath.Join(cacheDir, fname)
+		tradesFname := fmt.Sprintf("%s_%s_trades.csv.gz", dateStr, safe)
+		tradesPath := filepath.Join(cacheDir, tradesFname)
+
+		ensureTrades := func() string {
+			if !force {
+				if stT, errT := os.Stat(tradesPath); errT == nil && stT.Size() > 512 {
+					return "已含成交表"
+				}
+			}
+			if nTr, amtYi, errT := archiveCompanionTradesGzip(t.Key, tradesPath); errT == nil {
+				return fmt.Sprintf("+成交明细 %d条/%.2f亿", nTr, amtYi)
+			}
+			return ""
+		}
 
 		if !force {
 			if st, err := os.Stat(outPath); err == nil && st.Size() > 20*1024 {
-				skipCnt++
-				fmt.Printf("[%02d/%02d] ⏭️  跳过已归档 %s %-10s (%s, %.2f MB)\n",
-					i+1, len(targets), t.Code, t.Name, fname, float64(st.Size())/(1024*1024))
-				continue
+				firstT, lastT, _, spanOK := inspectGzipL2TimeSpan(outPath)
+				now := time.Now()
+				isLunchWindow := dateStr == now.Format("20060102") && (now.Hour() < 13 || (now.Hour() == 13 && now.Minute() < 5))
+				if !spanOK || lastT >= "14:57:00" || (isLunchWindow && lastT >= "11:29:00") {
+					trNote := ensureTrades()
+					skipCnt++
+					fmt.Printf("[%02d/%02d] ⏭️  跳过已归档 %s %-10s (%s, %s~%s, %.2f MB %s)\n",
+						i+1, len(targets), t.Code, t.Name, fname, firstT, lastT, float64(st.Size())/(1024*1024), trNote)
+					continue
+				}
+				fmt.Printf("[%02d/%02d] 🔄 检测到盘中快照 %s %-10s (%s~%s)，拉取收盘全量并按需拼接...\n",
+					i+1, len(targets), t.Code, t.Name, firstT, lastT)
 			}
 		}
 
@@ -443,6 +799,8 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			safe = sanitizeStockFilename(t.Name)
 			fname = fmt.Sprintf("%s_%s.csv.gz", dateStr, safe)
 			outPath = filepath.Join(cacheDir, fname)
+			tradesFname = fmt.Sprintf("%s_%s_trades.csv.gz", dateStr, safe)
+			tradesPath = filepath.Join(cacheDir, tradesFname)
 		}
 
 		q := url.Values{}
@@ -453,14 +811,15 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			fmt.Printf("[%02d/%02d] ❌ 导出失败 %s %s: %v\n", i+1, len(targets), t.Code, t.Name, err)
 			continue
 		}
+		trNote := ensureTrades()
 		okCnt++
 		spanStr := ""
 		if stats.FirstTime != "" && stats.LastTime != "" {
 			spanStr = fmt.Sprintf("%s~%s, ", stats.FirstTime, stats.LastTime)
 		}
-		fmt.Printf("[%02d/%02d] ✅ %s %-10s -> %s (%d 笔, %s%.2f MB, 耗时 %v)\n",
+		fmt.Printf("[%02d/%02d] ✅ %s %-10s -> %s (%d 笔, %s%.2f MB %s, 耗时 %v)\n",
 			i+1, len(targets), t.Code, t.Name, fname, stats.Written, spanStr,
-			float64(stats.Bytes)/(1024*1024), time.Since(tItem).Round(100*time.Millisecond))
+			float64(stats.Bytes)/(1024*1024), trNote, time.Since(tItem).Round(100*time.Millisecond))
 	}
 
 	fmt.Printf("\n[批量归档完成] 新归档=%d | 已存在跳过=%d | 失败/无数据=%d | 总耗时=%v\n",
@@ -743,7 +1102,7 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 		}
 		var list []item
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv.gz") {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv.gz") || strings.HasSuffix(e.Name(), "_trades.csv.gz") {
 				continue
 			}
 			info, err := e.Info()
