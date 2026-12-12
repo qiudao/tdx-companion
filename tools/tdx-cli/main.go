@@ -33,9 +33,11 @@ func usage() {
     --interval int  轮询间隔秒数（默认 60）
     --zxg           仅关注自选股
   tdx-cli trade <subcmd>                交易网关 (health|assets|orders|capacity|submit|cancel)
-  tdx-cli l2 [代码或名称...] [flags]    从通达信内存读取完整 L2 逐笔委托并归档云盘
-    --zxg           一键批量归档【自选股第一页】全部股票与 ETF（自动剔除指数、跳过已归档）
+  tdx-cli l2 [代码或名称...] [flags]    从通达信读取完整 L2 逐笔委托/十档前50队列/单笔成交并归档云盘
+    --zxg           一键批量归档【自选股第一页】全部股票与 ETF（自动剔除指数、跳过已归档、增量补表）
     --zxg-rows int  自选股第一页读取行数（默认 35）
+    --book          归档全天3秒十档盘口与买一/卖一前50笔委托队列 _book.csv.gz（默认 true）
+    --ticks str     归档单笔逐笔成交 _ticks.csv.gz (含 buy_seq/sell_seq): sse(默认沪市) | all | none
     --dry-run       仅预览 --zxg 待归档清单与云盘已归档状态，不实际切股下载
     --archive       加载当前股（或指定代码列表）全天逐笔并归档至 Google Drive (.csv.gz)
     --force         批量归档时强制重新拉取覆盖当日已有归档

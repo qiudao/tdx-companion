@@ -38,18 +38,27 @@ def default_cache_dir() -> str:
 
 def list_archives(cache_dir: str):
     files = sorted(glob.glob(os.path.join(cache_dir, "*.csv.gz")), reverse=True)
-    trades_set = {os.path.basename(p) for p in files if p.endswith("_trades.csv.gz")}
+    bnames = {os.path.basename(p) for p in files}
     items = []
     for p in files:
         bn = os.path.basename(p)
-        if bn.endswith("_trades.csv.gz") or bn.endswith(".am.csv.gz"):
+        if (
+            bn.endswith("_trades.csv.gz")
+            or bn.endswith("_book.csv.gz")
+            or bn.endswith("_ticks.csv.gz")
+            or bn.endswith(".am.csv.gz")
+        ):
             continue
         base = bn[:-7]
         date_s, stock_s = ("", base)
         if "_" in base:
             date_s, stock_s = base.split("_", 1)
         t_bn = f"{base}_trades.csv.gz"
-        has_trades = t_bn in trades_set
+        b_bn = f"{base}_book.csv.gz"
+        k_bn = f"{base}_ticks.csv.gz"
+        has_trades = t_bn in bnames
+        has_book = b_bn in bnames
+        has_ticks = k_bn in bnames
         items.append({
             "file": bn,
             "path": p,
@@ -57,7 +66,11 @@ def list_archives(cache_dir: str):
             "stock": stock_s,
             "size_mb": round(os.path.getsize(p) / (1024 * 1024), 2),
             "has_trades": has_trades,
+            "has_book": has_book,
+            "has_ticks": has_ticks,
             "trades_path": os.path.join(cache_dir, t_bn) if has_trades else "",
+            "book_path": os.path.join(cache_dir, b_bn) if has_book else "",
+            "ticks_path": os.path.join(cache_dir, k_bn) if has_ticks else "",
         })
     return items
 
@@ -235,6 +248,316 @@ def load_companion_trades(order_path: str, dec: int, first_order_t: str = "09:15
             "active_net_yi": round((gap_b_amt - gap_s_amt) / 1e8, 2),
         }
     return out
+
+
+def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
+    """
+    Load single-trade Level-2 executions (_ticks.csv.gz, #FUNC_Tick2) containing buy_seq & sell_seq,
+    and reconstruct true institutional aggressive sweeps (逐笔还原) by order sequence ID.
+    """
+    if not order_path.endswith(".csv.gz"):
+        return None
+    k_path = order_path[:-7] + "_ticks.csv.gz"
+    if not os.path.isfile(k_path):
+        return None
+
+    tick_cnt = 0
+    first_t = last_t = ""
+    act_b_amt = act_s_amt = act_n_amt = after_amt = 0.0
+    uniq_b = set()
+    uniq_s = set()
+    # Reconstruct aggressive orders: seq -> [first_t, p_min, p_max, sh, amt, fills]
+    agg_buy = {}
+    agg_sell = {}
+
+    with gzip.open(k_path, "rt", encoding="utf-8") as f:
+        rd = csv.reader(f)
+        hdr = next(rd, None)
+        if not hdr:
+            return None
+        for r in rd:
+            if len(r) < 9:
+                continue
+            t = r[1]
+            p = float(r[2])
+            sh = int(r[5])
+            bs = r[6].strip().upper()
+            bseq = int(r[7])
+            sseq = int(r[8])
+            if p <= 0 or sh <= 0:
+                continue
+            amt = p * sh
+            if t > "15:00:05":
+                after_amt += amt
+                continue
+            if tick_cnt == 0:
+                first_t = t
+            last_t = t
+            tick_cnt += 1
+            if bseq > 0:
+                uniq_b.add(bseq)
+            if sseq > 0:
+                uniq_s.add(sseq)
+            if bs == "B":
+                act_b_amt += amt
+                if bseq > 0:
+                    rec = agg_buy.get(bseq)
+                    if rec is None:
+                        agg_buy[bseq] = [t, p, p, sh, amt, 1]
+                    else:
+                        if p < rec[1]: rec[1] = p
+                        if p > rec[2]: rec[2] = p
+                        rec[3] += sh
+                        rec[4] += amt
+                        rec[5] += 1
+            elif bs == "S":
+                act_s_amt += amt
+                if sseq > 0:
+                    rec = agg_sell.get(sseq)
+                    if rec is None:
+                        agg_sell[sseq] = [t, p, p, sh, amt, 1]
+                    else:
+                        if p < rec[1]: rec[1] = p
+                        if p > rec[2]: rec[2] = p
+                        rec[3] += sh
+                        rec[4] += amt
+                        rec[5] += 1
+            else:
+                act_n_amt += amt
+
+    if tick_cnt == 0:
+        return None
+
+    b_100w = sum(v[4] for v in agg_buy.values() if v[4] >= 1_000_000)
+    s_100w = sum(v[4] for v in agg_sell.values() if v[4] >= 1_000_000)
+    b_500w = sum(v[4] for v in agg_buy.values() if v[4] >= 5_000_000)
+    s_500w = sum(v[4] for v in agg_sell.values() if v[4] >= 5_000_000)
+
+    sweeps = []
+    for bseq, (t, p0, p1, sh, amt, fills) in agg_buy.items():
+        if amt >= 3_000_000:
+            sweeps.append({
+                "time": t, "side": "B", "price_from": round(p0, dec), "price_to": round(p1, dec),
+                "hands": sh // 100, "amt_wan": round(amt / 1e4, 1), "swept_fills": fills, "seq": bseq,
+            })
+    for sseq, (t, p0, p1, sh, amt, fills) in agg_sell.items():
+        if amt >= 3_000_000:
+            sweeps.append({
+                "time": t, "side": "S", "price_from": round(p1, dec), "price_to": round(p0, dec),
+                "hands": sh // 100, "amt_wan": round(amt / 1e4, 1), "swept_fills": fills, "seq": sseq,
+            })
+    sweeps.sort(key=lambda x: -x["amt_wan"])
+    top_sweeps = sorted(sweeps[:top_n], key=lambda x: x["time"])
+
+    nb = max(1, len(uniq_b))
+    ns = max(1, len(uniq_s))
+    tot_reg = act_b_amt + act_s_amt + act_n_amt
+    avg_b_wan = (tot_reg / nb) / 1e4
+    avg_s_wan = (tot_reg / ns) / 1e4
+
+    return {
+        "ticks_file": k_path,
+        "tick_count": tick_cnt,
+        "time_range": f"{first_t} ~ {last_t}",
+        "turnover_yi": round(tot_reg / 1e8, 2),
+        "after_hours_yi": round(after_amt / 1e8, 3),
+        "active_buy_yi": round(act_b_amt / 1e8, 2),
+        "active_sell_yi": round(act_s_amt / 1e8, 2),
+        "neutral_auction_yi": round(act_n_amt / 1e8, 2),
+        "active_net_yi": round((act_b_amt - act_s_amt) / 1e8, 2),
+        "unique_buy_orders": len(uniq_b),
+        "unique_sell_orders": len(uniq_s),
+        "avg_buy_order_wan": round(avg_b_wan, 2),
+        "avg_sell_order_wan": round(avg_s_wan, 2),
+        "sell_to_buy_size_ratio": round(avg_s_wan / max(0.0001, avg_b_wan), 2),
+        "reconstructed_100w_buy_yi": round(b_100w / 1e8, 2),
+        "reconstructed_100w_sell_yi": round(s_100w / 1e8, 2),
+        "reconstructed_100w_net_yi": round((b_100w - s_100w) / 1e8, 2),
+        "reconstructed_500w_buy_yi": round(b_500w / 1e8, 2),
+        "reconstructed_500w_sell_yi": round(s_500w / 1e8, 2),
+        "reconstructed_500w_net_yi": round((b_500w - s_500w) / 1e8, 2),
+        "top_reconstructed_sweeps": top_sweeps,
+    }
+
+
+def load_companion_book(order_path: str, dec: int):
+    """
+    Load 3-second 10-level order book & Top-50 Bid1/Ask1 order queue snapshots (_book.csv.gz),
+    analyzing limit-up/limit-down seal queue concentration, largest resting head-of-queue walls,
+    and closing orderbook imbalance.
+    """
+    if not order_path.endswith(".csv.gz"):
+        return None
+    b_path = order_path[:-7] + "_book.csv.gz"
+    if not os.path.isfile(b_path):
+        return None
+
+    def parse_q(s: str):
+        if not s:
+            return []
+        return [int(x) for x in s.split("|") if x]
+
+    frames = 0
+    first_t = last_t = ""
+    up_seals = 0
+    dn_seals = 0
+    up_events = 0
+    dn_events = 0
+    in_up = in_dn = False
+    up_first_info = None
+    up_peak_info = None
+    dn_first_info = None
+    dn_peak_info = None
+    max_head_bid = None  # (sh, t, px, b1_v, b1_ord, top5)
+    max_head_ask = None  # (sh, t, px, a1_v, a1_ord, top5)
+    last_snap = None
+
+    with gzip.open(b_path, "rt", encoding="utf-8") as f:
+        rd = csv.reader(f)
+        hdr = next(rd, None)
+        if not hdr or len(hdr) < 56:
+            return None
+        for r in rd:
+            if len(r) < 56:
+                continue
+            t = r[1]
+            px = float(r[2])
+            tot_bid = int(r[6])
+            avg_bid = float(r[7])
+            tot_ask = int(r[8])
+            avg_ask = float(r[9])
+            can_bid = int(r[10])
+            can_ask = int(r[11])
+            b1_p, b1_v = float(r[12]), int(r[13])
+            a1_p, a1_v = float(r[32]), int(r[33])
+            b1_ord = int(r[52])
+            b1_q = parse_q(r[53])
+            a1_ord = int(r[54])
+            a1_q = parse_q(r[55])
+
+            if frames == 0:
+                first_t = t
+            last_t = t
+            frames += 1
+
+            if t >= "09:30:00" and t <= "15:00:05":
+                # Limit-up sealed: Bid1 has volume and Ask1..Ask10 are empty (a1_v == 0)
+                is_up_seal = b1_v > 0 and a1_v == 0 and b1_p > 0
+                is_dn_seal = a1_v > 0 and b1_v == 0 and a1_p > 0
+
+                if is_up_seal:
+                    up_seals += 1
+                    top5_h = [round(x / 100) for x in b1_q[:5]]
+                    top10_pct = round(sum(b1_q[:10]) * 100.0 / max(1, b1_v), 1)
+                    info = {
+                        "time": t, "price": round(b1_p, dec),
+                        "seal_hands": b1_v // 100,
+                        "seal_yi": round(b1_p * b1_v / 1e8, 2),
+                        "orders": b1_ord,
+                        "top5_hands": top5_h,
+                        "top10_conc_pct": top10_pct,
+                    }
+                    if not in_up:
+                        up_events += 1
+                        in_up = True
+                        if up_first_info is None:
+                            up_first_info = info
+                    if up_peak_info is None or info["seal_hands"] > up_peak_info["seal_hands"]:
+                        up_peak_info = info
+                else:
+                    in_up = False
+
+                if is_dn_seal:
+                    dn_seals += 1
+                    top5_h = [round(x / 100) for x in a1_q[:5]]
+                    top10_pct = round(sum(a1_q[:10]) * 100.0 / max(1, a1_v), 1)
+                    info = {
+                        "time": t, "price": round(a1_p, dec),
+                        "seal_hands": a1_v // 100,
+                        "seal_yi": round(a1_p * a1_v / 1e8, 2),
+                        "orders": a1_ord,
+                        "top5_hands": top5_h,
+                        "top10_conc_pct": top10_pct,
+                    }
+                    if not in_dn:
+                        dn_events += 1
+                        in_dn = True
+                        if dn_first_info is None:
+                            dn_first_info = info
+                    if dn_peak_info is None or info["seal_hands"] > dn_peak_info["seal_hands"]:
+                        dn_peak_info = info
+                else:
+                    in_dn = False
+
+                if b1_q:
+                    mx_b = max(b1_q[:10])
+                    if max_head_bid is None or mx_b > max_head_bid[0]:
+                        max_head_bid = (mx_b, t, b1_p, b1_v, b1_ord, [round(x / 100) for x in b1_q[:5]])
+                if a1_q:
+                    mx_a = max(a1_q[:10])
+                    if max_head_ask is None or mx_a > max_head_ask[0]:
+                        max_head_ask = (mx_a, t, a1_p, a1_v, a1_ord, [round(x / 100) for x in a1_q[:5]])
+
+            if t <= "15:00:05":
+                last_snap = {
+                    "time": t,
+                    "price": round(px, dec),
+                    "tot_bid_hands": tot_bid // 100,
+                    "avg_bid_px": round(avg_bid, dec),
+                    "tot_ask_hands": tot_ask // 100,
+                    "avg_ask_px": round(avg_ask, dec),
+                    "cancel_bid_wan_sh": round(can_bid / 1e4, 2) if can_bid > 0 else 0.0,
+                    "cancel_ask_wan_sh": round(can_ask / 1e4, 2) if can_ask > 0 else 0.0,
+                    "b1_px": round(b1_p, dec),
+                    "b1_hands": b1_v // 100,
+                    "b1_orders": b1_ord,
+                    "b1_top8_hands": [round(x / 100) for x in b1_q[:8]],
+                    "a1_px": round(a1_p, dec),
+                    "a1_hands": a1_v // 100,
+                    "a1_orders": a1_ord,
+                    "a1_top8_hands": [round(x / 100) for x in a1_q[:8]],
+                }
+
+    if frames == 0:
+        return None
+
+    res = {
+        "book_file": b_path,
+        "frames": frames,
+        "time_range": f"{first_t} ~ {last_t}",
+        "limit_up_seal": {
+            "sealed": up_seals > 0,
+            "seal_frames_3s": up_seals,
+            "approx_duration_sec": up_seals * 3,
+            "seal_episodes": up_events,
+            "first_seal": up_first_info,
+            "peak_seal": up_peak_info,
+        },
+        "limit_down_seal": {
+            "sealed": dn_seals > 0,
+            "seal_frames_3s": dn_seals,
+            "approx_duration_sec": dn_seals * 3,
+            "seal_episodes": dn_events,
+            "first_seal": dn_first_info,
+            "peak_seal": dn_peak_info,
+        },
+        "close_snapshot": last_snap,
+    }
+    if max_head_bid:
+        sh, t, p, bv, bo, t5 = max_head_bid
+        res["max_queue_bid_order"] = {
+            "time": t, "price": round(p, dec), "order_hands": sh // 100,
+            "amt_wan": round(p * sh / 1e4, 1), "level_total_hands": bv // 100,
+            "level_orders": bo, "top5_hands": t5,
+        }
+    if max_head_ask:
+        sh, t, p, av, ao, t5 = max_head_ask
+        res["max_queue_ask_order"] = {
+            "time": t, "price": round(p, dec), "order_hands": sh // 100,
+            "amt_wan": round(p * sh / 1e4, 1), "level_total_hands": av // 100,
+            "level_orders": ao, "top5_hands": t5,
+        }
+    return res
 
 
 def detect_periodic_algos(rows, cancels_by_seq, dec: int, n_trials: int = 100):
@@ -662,6 +985,8 @@ def analyze_file(path: str, top_big: int = 25, perm_trials: int = 100) -> dict:
         })
 
     algo_report = detect_periodic_algos(rows, cancels_by_seq, dec, n_trials=perm_trials)
+    real_ticks = load_companion_ticks(path, dec, top_n=min(15, top_big))
+    book_queue = load_companion_book(path, dec)
 
     tot_can_cnt = max(1, sum(lat_cnt.values()))
     eff_b_tot = (tot["buy_amt"] - tot["bc_amt"]) / 1e8
@@ -686,6 +1011,8 @@ def analyze_file(path: str, top_big: int = 25, perm_trials: int = 100) -> dict:
         "unmatched_cancels": lat_cnt["unmatched"],
         "ohlc": ohlc_info,
         "real_trades": real_trades,
+        "real_ticks": real_ticks,
+        "book_queue": book_queue,
         "totals": {
             "buy_yi": round(tot["buy_amt"] / 1e8, 2),
             "bc_yi": round(tot["bc_amt"] / 1e8, 2),
@@ -721,6 +1048,8 @@ def print_markdown(r: dict):
     t = r["totals"]
     q = r["quant_fingerprint"]
     rt = r["real_trades"]
+    rk = r.get("real_ticks")
+    bq = r.get("book_queue")
 
     print(f"# L2 逐笔深度透视：{r['stock']} ({r['date']})")
     print(f"- 委托归档: `{r['file']}` ({r['total_records']:,} 笔 | `{r['time_range']}`)")
@@ -728,17 +1057,61 @@ def print_markdown(r: dict):
         print(f"- ⚠️ **{r['coverage_warning']}**")
     if rt:
         auc_trial = f" | 竞价试盘区间={rt.get('call_auction_trial_range','--')}, 09:25成交={rt['open_auction_yi']}亿" if rt.get("call_auction_trial_range") else ""
-        print(f"- 成交归档: `{rt['trades_file']}` (**{rt['trade_count']:,}** 条全天分笔成交 | `09:25~15:00` 总额 **{rt['turnover_yi']}亿**{auc_trial})")
+        print(f"- 分笔归档: `{rt['trades_file']}` (**{rt['trade_count']:,}** 条3s分笔 | `09:25~15:00` 总额 **{rt['turnover_yi']}亿**{auc_trial})")
         print(f"- 真实行情: 昨收={fp(o['pre_close_est'])} | 开={fp(rt['open'])} | 高={fp(rt['high'])} (@{rt['high_time']}) | 低={fp(rt['low'])} (@{rt['low_time']}) | 午后高={fp(rt['pm_high'])} (@{rt['pm_high_time']}) | 收={fp(rt['close'])} | **真实VWAP={fp(rt['vwap'])}**")
-        print(f"- 主动成交: **外盘主动买(B) {rt['active_buy_yi']}亿** vs **内盘主动卖(S) {rt['active_sell_yi']}亿** -> **主动净买 {rt['active_net_yi']:+.2f}亿** | 单笔>=100万主动净买 **{rt['big_100w_active_net_yi']:+.2f}亿** (买{rt['big_100w_active_buy_yi']}亿/卖{rt['big_100w_active_sell_yi']}亿)")
+        print(f"- 主动成交: **外盘主动买(B) {rt['active_buy_yi']}亿** vs **内盘主动卖(S) {rt['active_sell_yi']}亿** -> **主动净买 {rt['active_net_yi']:+.2f}亿** | 3s快照>=100万主动净买 **{rt['big_100w_active_net_yi']:+.2f}亿** (买{rt['big_100w_active_buy_yi']}亿/卖{rt['big_100w_active_sell_yi']}亿)")
         if rt.get("early_gap_backfill"):
             gb = rt["early_gap_backfill"]
             print(f"- 🧩 **早盘缺失段成交补全 ({gb['window']})**: 区间 [{fp(gb['low'])}~{fp(gb['high'])}] | 外盘主动买 **{gb['active_buy_yi']}亿** vs 内盘主动卖 **{gb['active_sell_yi']}亿** (净差 **{gb['active_net_yi']:+.2f}亿**)")
     else:
         print(f"- 模拟撮合 (无独立_trades表): 昨收≈{fp(o['pre_close_est'])} | 开={fp(o['open'])} | 高={fp(o['high'])} (@{o['high_time']}) | 低={fp(o['low'])} (@{o['low_time']}) | 午后高={fp(o['pm_high'])} (@{o['pm_high_time']}) | 收={fp(o['close'])} | **VWAP≈{fp(o['vwap'])}** | 模拟成交≈{o['turnover_yi']}亿")
 
+    if rk:
+        print(
+            f"- 🎯 **真·单笔逐笔成交(细/还原)**: `{rk['ticks_file']}` (**{rk['tick_count']:,}** 笔撮合 | 买方委托 `{rk['unique_buy_orders']:,}` 单[均 `{rk['avg_buy_order_wan']}`万] vs 卖方委托 `{rk['unique_sell_orders']:,}` 单[均 `{rk['avg_sell_order_wan']}`万] -> **卖/买单均比 `{rk['sell_to_buy_size_ratio']}x`**)"
+        )
+        print(
+            f"  - **按委托号逐笔还原主动大单**: `>=100万` 主动买 **{rk['reconstructed_100w_buy_yi']}亿** vs 主动卖 **{rk['reconstructed_100w_sell_yi']}亿** (净差 **{rk['reconstructed_100w_net_yi']:+.2f}亿**) | `>=500万` 主力扫买 **{rk['reconstructed_500w_buy_yi']}亿** vs 核砸 **{rk['reconstructed_500w_sell_yi']}亿** (净差 **{rk['reconstructed_500w_net_yi']:+.2f}亿**)"
+        )
+
     print(f"- 全天挂撤: 委买 {t['buy_yi']}亿 (撤 {t['bc_yi']}亿 / {t['buy_cancel_pct']}%) -> **净有效买 {t['eff_buy_yi']}亿** | 委卖 {t['sell_yi']}亿 (撤 {t['sc_yi']}亿 / {t['sell_cancel_pct']}%) -> **净有效卖 {t['eff_sell_yi']}亿** | **挂单净差 {t['net_eff_yi']:+.2f}亿**")
     print(f"- 撤单指纹: <=2s极速撤单占撤单 `{q['fast_cancel_le_2s_pct']}%` | <=5s快撤 `{q['fast_cancel_le_5s_pct']}%` ({q['fast_cancel_le_5s_yi']}亿) | >60s慢撤 `{q['slow_cancel_gt_60s_pct']}%` | 零股卖单 `{q['odd_lot_sell_orders']}` 笔\n")
+
+    if bq:
+        print(f"## 0. 十档盘口与买一/卖一前 50 笔委托队列透视 (`{bq['frames']:,}` 帧 | `{bq['time_range']}`)")
+        up_s = bq["limit_up_seal"]
+        dn_s = bq["limit_down_seal"]
+        if up_s["sealed"]:
+            fs, ps = up_s["first_seal"], up_s["peak_seal"]
+            print(
+                f"  - 🔴 **涨停封单队列**: 全天封板 `{up_s['seal_episodes']}` 次 / 约 `{up_s['approx_duration_sec']}s` | 首封 `{fs['time']}` @ {fp(fs['price'])} (`{fs['seal_hands']}`手/{fs['seal_yi']}亿, `{fs['orders']}`笔, 排头前5单 `{fs['top5_hands']}`手, 前10单集中度 `{fs['top10_conc_pct']}%`) | 峰值 `{ps['time']}` (`{ps['seal_hands']}`手/{ps['seal_yi']}亿, 排头前5单 `{ps['top5_hands']}`手, 前10单集中度 `{ps['top10_conc_pct']}%`)"
+            )
+        if dn_s["sealed"]:
+            fs, ps = dn_s["first_seal"], dn_s["peak_seal"]
+            print(
+                f"  - 🟢 **跌停压单队列**: 全天封跌停 `{dn_s['seal_episodes']}` 次 / 约 `{dn_s['approx_duration_sec']}s` | 首封 `{fs['time']}` @ {fp(fs['price'])} (`{fs['seal_hands']}`手/{fs['seal_yi']}亿, `{fs['orders']}`笔, **排头前5单 `{fs['top5_hands']}`手**, 前10单集中度 **`{fs['top10_conc_pct']}%`**) | 峰值 `{ps['time']}` (`{ps['seal_hands']}`手/{ps['seal_yi']}亿, 排头前5单 `{ps['top5_hands']}`手)"
+            )
+        if not up_s["sealed"] and not dn_s["sealed"]:
+            print("  - 全天未出现涨停或跌停封死状态。")
+        if bq.get("max_queue_bid_order"):
+            mb = bq["max_queue_bid_order"]
+            print(
+                f"  - 日内最大买一排头托单: `{mb['time']}` @ {fp(mb['price'])} | **单笔 `{mb['order_hands']}`手 ({mb['amt_wan']}万)** (当时买一共 `{mb['level_total_hands']}`手/`{mb['level_orders']}`笔, 前5单 `{mb['top5_hands']}`手)"
+            )
+        if bq.get("max_queue_ask_order"):
+            ma = bq["max_queue_ask_order"]
+            print(
+                f"  - 日内最大卖一排头压单: `{ma['time']}` @ {fp(ma['price'])} | **单笔 `{ma['order_hands']}`手 ({ma['amt_wan']}万)** (当时卖一共 `{ma['level_total_hands']}`手/`{ma['level_orders']}`笔, 前5单 `{ma['top5_hands']}`手)"
+            )
+        cs = bq.get("close_snapshot")
+        if cs:
+            can_note = f" | 交易所累计撤买 `{cs['cancel_bid_wan_sh']}`万股 / 撤卖 `{cs['cancel_ask_wan_sh']}`万股" if cs["cancel_bid_wan_sh"] > 0 else ""
+            print(
+                f"  - 收盘盘口 (`{cs['time']}`): 总委买 `{cs['tot_bid_hands']}`手(@{fp(cs['avg_bid_px'])}) vs 总委卖 `{cs['tot_ask_hands']}`手(@{fp(cs['avg_ask_px'])}){can_note}"
+            )
+            print(
+                f"    - 收盘买一 {fp(cs['b1_px'])} (`{cs['b1_hands']}`手/`{cs['b1_orders']}`笔, 排头前8单 `{cs['b1_top8_hands']}`手) | 卖一 {fp(cs['a1_px'])} (`{cs['a1_hands']}`手/`{cs['a1_orders']}`笔, 排头前8单 `{cs['a1_top8_hands']}`手)\n"
+            )
 
     alg = q["periodic_twap_algos"]
     nm = alg["null_model_10s_shuffle"]
@@ -760,15 +1133,24 @@ def print_markdown(r: dict):
     for b in r["buckets"]:
         print(f"  - {b['period']:18s} | 净有效买:{b['eff_buy_yi']:6.2f}亿(撤{b['buy_cancel_pct']:4.1f}%) | 净有效卖:{b['eff_sell_yi']:6.2f}亿(撤{b['sell_cancel_pct']:4.1f}%) | 净差:{b['net_eff_yi']:+6.2f}亿")
 
+    if rk and rk["top_reconstructed_sweeps"]:
+        print(f"\n## 4. 逐笔还原主力主动扫货/核砸大单 (按委托号归并 Top {len(rk['top_reconstructed_sweeps'])})")
+        for sw in rk["top_reconstructed_sweeps"]:
+            act_lbl = "主动扫买(B)" if sw["side"] == "B" else "主动核砸(S)"
+            print(
+                f"  - {sw['time']} {act_lbl} | 价格 {sw['price_from']:.{dec}f}->{sw['price_to']:.{dec}f} | **{sw['hands']:6d}手 ({sw['amt_wan']:7.1f}万)** | 一单连吃 `{sw['swept_fills']}` 笔对手盘 [OrderSeq={sw['seq']}]"
+            )
+
     if r["top_super_orders"]:
-        print(f"\n## 4. 核心巨单追踪 (>=800万, 按时间排序 Top {len(r['top_super_orders'])})")
+        sec_no = 5 if (rk and rk["top_reconstructed_sweeps"]) else 4
+        print(f"\n## {sec_no}. 委托簿挂单巨单追踪 (>=800万, 按时间排序 Top {len(r['top_super_orders'])})")
         for ev in r["top_super_orders"]:
             cstr = f" -> {ev['cancel']}" if ev["cancel"] else " (未撤/实单)"
             print(f"  - {ev['time']} {ev['flag']:2s} @ {ev['price']:.{dec}f} | {ev['hands']:6d}手 ({ev['amt_wan']:7.1f}万){cstr} [Seq={ev['seq']}]")
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Analyze archived Tongdaxin Level-2 逐笔委托 & 逐笔成交 .csv.gz data")
+    ap = argparse.ArgumentParser(description="Analyze archived Tongdaxin Level-2 逐笔委托 / 十档队列 / 逐笔成交 .csv.gz data")
     ap.add_argument("query", nargs="?", default="", help="股票名称、代码或 .csv.gz 文件路径")
     ap.add_argument("--list", action="store_true", help="列出云盘缓存中所有可用的 L2 归档文件")
     ap.add_argument("--date", default="", help="指定日期 YYYYMMDD（默认取最新一期）")
@@ -785,8 +1167,14 @@ def main():
         else:
             print(f"[L2 云盘归档目录] {cdir} (共 {len(items)} 个标的归档)")
             for it in items:
-                tr_tag = " [+逐笔成交]" if it["has_trades"] else ""
-                print(f"  - {it['date']} | {it['stock']:12s} | {it['size_mb']:6.2f} MB{tr_tag} | {it['path']}")
+                tags = ""
+                if it["has_trades"]:
+                    tags += " [+分笔]"
+                if it.get("has_book"):
+                    tags += " [+十档队列]"
+                if it.get("has_ticks"):
+                    tags += " [+单笔成交]"
+                print(f"  - {it['date']} | {it['stock']:12s} | {it['size_mb']:6.2f} MB{tags} | {it['path']}")
         return
 
     target = resolve_target_file(args.query, args.date, cdir)
