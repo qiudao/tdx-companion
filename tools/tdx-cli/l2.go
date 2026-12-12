@@ -86,7 +86,9 @@ type L2SummaryResp struct {
 
 func cmdL2(c *Client, args []string) error {
 	fs := flag.NewFlagSet("l2", flag.ContinueOnError)
-	outPath := fs.String("out", "", "导出完整 CSV 文件路径（如 /tmp/000158_l2.csv）")
+	outPath := fs.String("out", "", "导出完整 CSV 文件路径（如 /tmp/000158_l2.csv，传 auto 自动归档到云盘缓存）")
+	archive := fs.Bool("archive", false, "自动触发通达信加载全天并直接归档到云盘缓存目录 (.csv.gz)")
+	autoLoad := fs.Bool("autoload", true, "若通达信未翻到早盘，自动发 Home/PageUp 拉取全天")
 	serve := fs.Bool("serve", false, "启动本地 HTML 复盘页（通达信 6 栏风格，支持一键同步）")
 	port := fs.Int("port", 19878, "--serve 监听端口（默认 19878）")
 	noOpen := fs.Bool("no-open", false, "--serve 时不自动打开浏览器")
@@ -104,6 +106,9 @@ func cmdL2(c *Client, args []string) error {
 
 	t0 := time.Now()
 	q := url.Values{}
+	if *autoLoad {
+		q.Set("autoload", "1")
+	}
 	if strings.TrimSpace(*start) != "" {
 		q.Set("start", strings.TrimSpace(*start))
 	}
@@ -111,7 +116,18 @@ func cmdL2(c *Client, args []string) error {
 		q.Set("end", strings.TrimSpace(*end))
 	}
 
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := &http.Client{Timeout: 120 * time.Second}
+
+	if *archive && strings.TrimSpace(*outPath) == "" {
+		// Determine stock name first
+		st, err := c.Status()
+		stockName := "unknown"
+		if err == nil && strings.TrimSpace(st.Stock) != "" {
+			stockName = strings.TrimSpace(st.Stock)
+		}
+		safe := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "").Replace(stockName)
+		*outPath = filepath.Join(l2CacheDir(), fmt.Sprintf("%s_%s.csv.gz", latestTradingDateStr(), safe))
+	}
 
 	// CSV export mode
 	if strings.TrimSpace(*outPath) != "" {
@@ -328,6 +344,21 @@ func l2CacheDir() string {
 	return dir
 }
 
+func latestTradingDateStr() string {
+	now := time.Now()
+	// Before 09:15 on a weekday, latest completed session is previous day
+	if now.Hour() < 9 || (now.Hour() == 9 && now.Minute() < 15) {
+		now = now.AddDate(0, 0, -1)
+	}
+	switch now.Weekday() {
+	case time.Saturday:
+		now = now.AddDate(0, 0, -1)
+	case time.Sunday:
+		now = now.AddDate(0, 0, -2)
+	}
+	return now.Format("20060102")
+}
+
 func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
 	stock = strings.TrimSpace(stock)
 	if stock == "" || len(gzBytes) < 128 {
@@ -335,7 +366,7 @@ func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
 	}
 	// Sanitize filename
 	safe := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "").Replace(stock)
-	fname := fmt.Sprintf("%s_%s.csv.gz", time.Now().Format("20060102"), safe)
+	fname := fmt.Sprintf("%s_%s.csv.gz", latestTradingDateStr(), safe)
 	fullPath := filepath.Join(l2CacheDir(), fname)
 	// Never overwrite a larger same-day cache with a smaller partial tail capture
 	if st, err := os.Stat(fullPath); err == nil && st.Size() > int64(len(gzBytes)) {
@@ -422,7 +453,7 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 		vmName := findRunningWindowsVM()
 		if vmName != "" {
 			winTmp := `C:\Windows\Temp\tdx_l2_serve.csv.gz`
-			endpoint := c.BaseURL + "/data/l2-orders?format=csv&save=" + url.QueryEscape(winTmp)
+			endpoint := c.BaseURL + "/data/l2-orders?format=csv&autoload=1&save=" + url.QueryEscape(winTmp)
 			resp, err := httpClient.Get(endpoint)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)

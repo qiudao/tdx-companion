@@ -23,9 +23,50 @@ var (
 	procOpenProcessL2          = kernel32L2.NewProc("OpenProcess")
 	procCloseHandleL2          = kernel32L2.NewProc("CloseHandle")
 	procVirtualQueryExL2       = kernel32L2.NewProc("VirtualQueryEx")
-	procReadProcessMemoryL2    = kernel32L2.NewProc("ReadProcessMemory")
-	procGetWindowThreadProcID  = user32.NewProc("GetWindowThreadProcessId")
+	procReadProcessMemoryL2   = kernel32L2.NewProc("ReadProcessMemory")
+	procGetWindowThreadProcID = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowRectL2       = user32.NewProc("GetWindowRect")
+	procSetForegroundWindowL2 = user32.NewProc("SetForegroundWindow")
+	procSetCursorPosL2        = user32.NewProc("SetCursorPos")
+	procMouseEventL2          = user32.NewProc("mouse_event")
+	procKeybdEventL2          = user32.NewProc("keybd_event")
 )
+
+type winRectL2 struct {
+	Left, Top, Right, Bottom int32
+}
+
+// triggerTdxLoadFullDay clicks inside Tongdaxin's L2 order panel and sends Home/PageUp
+// so Tongdaxin lazy-loads historical L2 ticks back to 09:15:00.
+func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
+	if hwnd == 0 {
+		return
+	}
+	var rc winRectL2
+	ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
+		return
+	}
+	procSetForegroundWindowL2.Call(hwnd)
+	time.Sleep(150 * time.Millisecond)
+
+	// Click inside bottom-left L2 panel area (works for both full-screen 逐笔委托明细 and bottom 扩展 逐笔委托)
+	cx := rc.Left + 260
+	cy := rc.Bottom - 150
+	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
+	time.Sleep(40 * time.Millisecond)
+	procMouseEventL2.Call(0x0002, 0, 0, 0, 0) // LEFTDOWN
+	procMouseEventL2.Call(0x0004, 0, 0, 0, 0) // LEFTUP
+	time.Sleep(180 * time.Millisecond)
+
+	for i := 0; i < rounds; i++ {
+		// Use VK_PRIOR / PageUp (0x21) — works cleanly in both 逐笔委托明细 and 扩展面板 without triggering 超盘回放 Home放大
+		procKeybdEventL2.Call(0x21, 0, 0, 0)
+		time.Sleep(15 * time.Millisecond)
+		procKeybdEventL2.Call(0x21, 0, 0x0002, 0)
+		time.Sleep(110 * time.Millisecond)
+	}
+}
 
 type l2MemoryBasicInfo struct {
 	BaseAddress       uintptr
@@ -305,15 +346,21 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 					start -= 20
 					continue
 				}
-				// Bridge over up to 2 exotic records if the records before them are valid L2 records
-				if isSoftL2Rec(prev) && start >= 80 &&
-					isValidL2Rec(buf[start-40:start-20]) &&
-					isValidL2Rec(buf[start-60:start-40]) {
-					prev2T := binary.LittleEndian.Uint16(buf[start-22 : start-20])
-					if prev2T <= curT+5 {
-						start -= 20
-						continue
+				// Bridge over up to 30 exotic records (e.g. SZSE "Z?" records) if valid monotonic L2 records exist before them
+				bridged := false
+				for gap := 1; gap <= 30 && start >= (gap+2)*20; gap++ {
+					candOff := start - (gap+1)*20
+					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff-20:candOff]) {
+						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
+						if candT <= curT+5 {
+							start = candOff
+							bridged = true
+							break
+						}
 					}
+				}
+				if bridged {
+					continue
 				}
 				break
 			}
@@ -329,15 +376,21 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 					end += 20
 					continue
 				}
-				// Bridge over exotic record if next 2 records are valid L2 records
-				if isSoftL2Rec(cur) && end+60 <= len(buf) &&
-					isValidL2Rec(buf[end+20:end+40]) &&
-					isValidL2Rec(buf[end+40:end+60]) {
-					nextT := binary.LittleEndian.Uint16(buf[end+38 : end+40])
-					if nextT+5 >= prevT {
-						end += 20
-						continue
+				// Bridge over up to 30 exotic records
+				bridged := false
+				for gap := 1; gap <= 30 && end+(gap+2)*20 <= len(buf); gap++ {
+					candOff := end + gap*20
+					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff+20:candOff+40]) {
+						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
+						if candT+5 >= prevT {
+							end = candOff + 20
+							bridged = true
+							break
+						}
 					}
+				}
+				if bridged {
+					continue
 				}
 				break
 			}
@@ -361,8 +414,34 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 	hwnd, title := findTdxWindow()
 	stock := extractStockName(title)
+	q := r.URL.Query()
+	autoLoad := q.Get("autoload") == "1" || q.Get("autoload") == "true"
 
 	raw, addr, scanDur, err := scanTdxL2Orders(hwnd)
+	if autoLoad && hwnd != 0 {
+		// Keep pressing Home/PageUp in bursts until earliest loaded tick reaches <= 09:25:00 (12300) or stops growing
+		for attempt := 0; attempt < 25; attempt++ {
+			firstT := uint16(65535)
+			prevCount := len(raw) / 20
+			if len(raw) >= 20 {
+				firstT = binary.LittleEndian.Uint16(raw[18:20])
+			}
+			if firstT <= 11705 { // <= 09:15:05
+				break
+			}
+			triggerTdxLoadFullDay(hwnd, 35)
+			time.Sleep(350 * time.Millisecond)
+			raw2, addr2, dur2, err2 := scanTdxL2Orders(hwnd)
+			if err2 == nil && len(raw2) >= len(raw) {
+				raw, addr, scanDur, err = raw2, addr2, dur2, nil
+				if len(raw2)/20 <= prevCount {
+					break
+				}
+			} else {
+				break
+			}
+		}
+	}
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
@@ -374,8 +453,6 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	q := r.URL.Query()
 	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
 	if format == "" {
 		format = "json"
