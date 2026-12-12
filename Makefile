@@ -23,6 +23,7 @@ cli-install: cli
 	mkdir -p "$(HOME)/.local/bin"
 	install -m 755 tools/tdx-cli/tdx-cli "$(HOME)/.local/bin/tdx-cli"
 	install -m 755 tools/tdx-l2-daily.sh "$(HOME)/.local/bin/tdx-l2-daily"
+	install -m 755 tools/tdx-l2-analyze.py "$(HOME)/.local/bin/tdx-l2-analyze"
 
 trade-agent:
 	cd trade-agent && GOOS=windows GOARCH=arm64 go build -ldflags="-H=windowsgui -s -w" -o trade-agent.exe .
