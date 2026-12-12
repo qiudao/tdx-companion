@@ -96,6 +96,21 @@ func ResolveBoard(raw string) (*BoardSpec, error) {
 			Mkt: "sz", Prefix: "0", Code: code, Key: "0" + code,
 			Board: "深市主板", IdxKey: "0399107", IdxName: "深证A指",
 		}, nil
+	case strings.HasPrefix(code, "159") || strings.HasPrefix(code, "16"):
+		return &BoardSpec{
+			Mkt: "sz", Prefix: "0", Code: code, Key: "0" + code,
+			Board: "深市ETF", IdxKey: "0399107", IdxName: "深证A指",
+		}, nil
+	case strings.HasPrefix(code, "51") || strings.HasPrefix(code, "56") || strings.HasPrefix(code, "58") || strings.HasPrefix(code, "50"):
+		return &BoardSpec{
+			Mkt: "sh", Prefix: "1", Code: code, Key: "1" + code,
+			Board: "沪市ETF", IdxKey: "1000001", IdxName: "上证指数",
+		}, nil
+	case strings.HasPrefix(code, "92") || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "43"):
+		return &BoardSpec{
+			Mkt: "bj", Prefix: "2", Code: code, Key: "2" + code,
+			Board: "北交所", IdxKey: "2899050", IdxName: "北证50",
+		}, nil
 	default:
 		return nil, fmt.Errorf("暂不支持该板块代码: %s", code)
 	}

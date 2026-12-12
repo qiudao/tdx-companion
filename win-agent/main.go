@@ -3,6 +3,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -157,6 +158,19 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 	path, ok := allow[name]
 	if !ok {
 		http.Error(w, "file not allowed", http.StatusForbidden)
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Encoding", "gzip")
+		gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		_, _ = gz.Write(raw)
+		_ = gz.Close()
 		return
 	}
 	http.ServeFile(w, r, path)

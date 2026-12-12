@@ -261,6 +261,25 @@ func (c *Client) Blocks() ([]string, error) {
 	return resp.Blocks, nil
 }
 
+// ReadBlockKeys fetches an allowed .blk file (e.g. "zxg.blk") from win-agent in exact display order.
+func (c *Client) ReadBlockKeys(name string) ([]string, error) {
+	if !strings.HasSuffix(strings.ToLower(name), ".blk") {
+		name += ".blk"
+	}
+	raw, err := c.getBytes("/file?name=" + url.QueryEscape(name))
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		k := strings.TrimSpace(line)
+		if len(k) == 7 && isAllDigits(k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, nil
+}
+
 func (c *Client) WriteBlock(name string, keys []string) (string, error) {
 	body := strings.Join(keys, "\r\n") + "\r\n"
 	req, err := http.NewRequest(http.MethodPost, c.BaseURL+"/blk?name="+url.QueryEscape(name), strings.NewReader(body))
@@ -314,8 +333,8 @@ func (c *Client) LoadSymbols() (map[string]string, map[string]string) {
 			if len(code) != 6 || !isAllDigits(code) {
 				continue
 			}
-			// Only keep A-share stocks for name lookup priority
-			if !isAShareCode(item.pfx, code) {
+			// Keep A-share stocks and on-exchange ETFs/LOFs (exclude indices & bonds)
+			if !isAShareCode(item.pfx, code) && !isETFCode(item.pfx, code) {
 				continue
 			}
 			nb := raw[i+31 : i+47]
@@ -339,7 +358,7 @@ func (c *Client) LoadSymbols() (map[string]string, map[string]string) {
 		buf.WriteByte('\n')
 	}
 
-	cmd := exec.Command("iconv", "-f", "GB18030", "-t", "UTF-8")
+	cmd := exec.Command("iconv", "-c", "-f", "GB18030", "-t", "UTF-8")
 	cmd.Stdin = &buf
 	decoded, err := cmd.Output()
 	if err != nil {
@@ -379,6 +398,16 @@ func isAShareCode(pfx, code string) bool {
 		return strings.HasPrefix(code, "00") || strings.HasPrefix(code, "30")
 	case "2":
 		return strings.HasPrefix(code, "92") || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "43")
+	}
+	return false
+}
+
+func isETFCode(pfx, code string) bool {
+	switch pfx {
+	case "1":
+		return strings.HasPrefix(code, "51") || strings.HasPrefix(code, "56") || strings.HasPrefix(code, "58") || strings.HasPrefix(code, "50")
+	case "0":
+		return strings.HasPrefix(code, "159") || strings.HasPrefix(code, "16")
 	}
 	return false
 }

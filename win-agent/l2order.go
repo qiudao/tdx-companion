@@ -36,6 +36,27 @@ type winRectL2 struct {
 	Left, Top, Right, Bottom int32
 }
 
+// clickTdxL2Tab clicks the "逐笔委托" tab on Tongdaxin's bottom 扩展 bar in case it is collapsed.
+func clickTdxL2Tab(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	var rc winRectL2
+	ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
+		return
+	}
+	procSetForegroundWindowL2.Call(hwnd)
+	time.Sleep(120 * time.Millisecond)
+	cx := rc.Left + 212
+	cy := rc.Bottom - 57
+	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
+	time.Sleep(40 * time.Millisecond)
+	procMouseEventL2.Call(0x0002, 0, 0, 0, 0)
+	procMouseEventL2.Call(0x0004, 0, 0, 0, 0)
+	time.Sleep(700 * time.Millisecond)
+}
+
 // triggerTdxLoadFullDay clicks inside Tongdaxin's L2 order panel and sends Home/PageUp
 // so Tongdaxin lazy-loads historical L2 ticks back to 09:15:00.
 func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
@@ -48,23 +69,23 @@ func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
 		return
 	}
 	procSetForegroundWindowL2.Call(hwnd)
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(120 * time.Millisecond)
 
 	// Click inside bottom-left L2 panel area (works for both full-screen 逐笔委托明细 and bottom 扩展 逐笔委托)
 	cx := rc.Left + 260
 	cy := rc.Bottom - 150
 	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(35 * time.Millisecond)
 	procMouseEventL2.Call(0x0002, 0, 0, 0, 0) // LEFTDOWN
 	procMouseEventL2.Call(0x0004, 0, 0, 0, 0) // LEFTUP
-	time.Sleep(180 * time.Millisecond)
+	time.Sleep(140 * time.Millisecond)
 
 	for i := 0; i < rounds; i++ {
 		// Use VK_PRIOR / PageUp (0x21) — works cleanly in both 逐笔委托明细 and 扩展面板 without triggering 超盘回放 Home放大
 		procKeybdEventL2.Call(0x21, 0, 0, 0)
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(14 * time.Millisecond)
 		procKeybdEventL2.Call(0x21, 0, 0x0002, 0)
-		time.Sleep(110 * time.Millisecond)
+		time.Sleep(95 * time.Millisecond)
 	}
 }
 
@@ -417,16 +438,27 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	autoLoad := q.Get("autoload") == "1" || q.Get("autoload") == "true"
 
+	if q.Get("open_tab") == "1" && hwnd != 0 {
+		clickTdxL2Tab(hwnd)
+	}
+
 	raw, addr, scanDur, err := scanTdxL2Orders(hwnd)
 	if autoLoad && hwnd != 0 {
-		// Keep pressing Home/PageUp in bursts until earliest loaded tick reaches <= 09:25:00 (12300) or stops growing
-		for attempt := 0; attempt < 25; attempt++ {
+		if len(raw) == 0 {
+			clickTdxL2Tab(hwnd)
+			raw, addr, scanDur, err = scanTdxL2Orders(hwnd)
+		}
+		// Scroll backward in 45s bounded wall-clock chunks so HTTP never times out; client loops until first_time <= 09:15:05 or count stalls.
+		tAuto0 := time.Now()
+		stalls := 0
+		triedTab := false
+		for attempt := 0; attempt < 20 && time.Since(tAuto0) < 45*time.Second; attempt++ {
 			firstT := uint16(65535)
 			prevCount := len(raw) / 20
 			if len(raw) >= 20 {
 				firstT = binary.LittleEndian.Uint16(raw[18:20])
 			}
-			if firstT <= 11705 { // <= 09:15:05
+			if firstT <= 11705 || prevCount >= 1599500 { // <= 09:15:05 or at 1.60M TDX cap
 				break
 			}
 			triggerTdxLoadFullDay(hwnd, 35)
@@ -435,7 +467,18 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 			if err2 == nil && len(raw2) >= len(raw) {
 				raw, addr, scanDur, err = raw2, addr2, dur2, nil
 				if len(raw2)/20 <= prevCount {
-					break
+					if prevCount < 1500 && !triedTab {
+						triedTab = true
+						clickTdxL2Tab(hwnd)
+						continue
+					}
+					stalls++
+					if stalls >= 2 {
+						break
+					}
+					time.Sleep(500 * time.Millisecond)
+				} else {
+					stalls = 0
 				}
 			} else {
 				break
@@ -501,6 +544,15 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 			if st, err := os.Stat(savePath); err == nil {
 				fsize = st.Size()
 			}
+			firstTime, lastTime := "", ""
+			var firstSeq, lastSeq uint32
+			if totalAll > 0 {
+				firstTime = fmtL2Time(binary.LittleEndian.Uint16(raw[18:20]))
+				firstSeq = binary.LittleEndian.Uint32(raw[14:18])
+				lastOff := (totalAll - 1) * 20
+				lastTime = fmtL2Time(binary.LittleEndian.Uint16(raw[lastOff+18 : lastOff+20]))
+				lastSeq = binary.LittleEndian.Uint32(raw[lastOff+14 : lastOff+18])
+			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":           true,
@@ -508,6 +560,10 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 				"title":        title,
 				"total_in_mem": totalAll,
 				"written":      written,
+				"first_time":   firstTime,
+				"last_time":    lastTime,
+				"first_seq":    firstSeq,
+				"last_seq":     lastSeq,
 				"file_path":    savePath,
 				"bytes":        fsize,
 				"scan_ms":      scanDur.Milliseconds(),
@@ -644,9 +700,18 @@ func writeL2CSV(bw *bufio.Writer, raw []byte, totalAll int, hasStart bool, start
 			byte('0'+hh/10), byte('0'+hh%10), ':',
 			byte('0'+mm/10), byte('0'+mm%10), ':',
 			byte('0'+ss/10), byte('0'+ss%10), ',')
-		cents := pInt / 100
-		line = strconv.AppendUint(line, uint64(cents/100), 10)
-		line = append(line, '.', byte('0'+(cents/10)%10), byte('0'+cents%10), ',')
+		if pInt%100 != 0 {
+			milli := (pInt + 5) / 10
+			line = strconv.AppendUint(line, uint64(milli/1000), 10)
+			line = append(line, '.',
+				byte('0'+(milli/100)%10),
+				byte('0'+(milli/10)%10),
+				byte('0'+milli%10), ',')
+		} else {
+			cents := pInt / 100
+			line = strconv.AppendUint(line, uint64(cents/100), 10)
+			line = append(line, '.', byte('0'+(cents/10)%10), byte('0'+cents%10), ',')
+		}
 		line = strconv.AppendUint(line, uint64(vol), 10)
 		line = append(line, ',')
 		line = strconv.AppendUint(line, uint64(odd), 10)

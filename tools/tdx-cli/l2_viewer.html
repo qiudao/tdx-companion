@@ -996,6 +996,8 @@ const Store = {
   preCloseCents: 0,
   limitUpCents: 0,
   limitDownCents: 0,
+  priceScale: 100,
+  priceDec: 2,
   highlightOrigIdx: -1,
 };
 
@@ -1092,6 +1094,10 @@ function fmtSh(sh) {
   return Math.round(sh) + '股';
 }
 
+function fmtP(v) {
+  return (v / Store.priceScale).toFixed(Store.priceDec);
+}
+
 // ===== CSV Parser =====
 function parseCSVText(text, stockName) {
   pausePlayback();
@@ -1118,6 +1124,14 @@ function parseCSVText(text, stockName) {
 
   let prevT = 0xFFFF, curSub = 0;
   const priceFreq = new Map(); // count frequency of 2B/2S prices to ignore any single exotic/outlier price
+  // Auto-detect 3-decimal ETFs (e.g. 2.339) in first 4KB of CSV
+  let pScale = 100, pDec = 2;
+  if (/,\d+\.\d{3},/.test(text.slice(0, 4096))) {
+    pScale = 1000;
+    pDec = 3;
+  }
+  Store.priceScale = pScale;
+  Store.priceDec = pDec;
 
   while (pos < len) {
     let end = text.indexOf('\n', pos);
@@ -1143,7 +1157,7 @@ function parseCSVText(text, stockName) {
         if (t !== prevT) { subSeq[n] = 0; prevT = t; curSub = 0; }
         else { curSub++; subSeq[n] = curSub; }
 
-        const p = Math.round(parseFloat(text.slice(c2 + 1, c3)) * 100);
+        const p = Math.round(parseFloat(text.slice(c2 + 1, c3)) * pScale);
         priceCents[n] = p;
         volHands[n] = parseInt(text.slice(c3 + 1, c4), 10) || 0;
         oddShares[n] = parseInt(text.slice(c4 + 1, c5), 10) || 0;
@@ -1206,7 +1220,7 @@ function parseCSVText(text, stockName) {
   }
   if (!preInput.value) {
     Store.preCloseCents = solvedPre > 0 ? solvedPre : (priceCents[0] || 0);
-    preInput.placeholder = (Store.preCloseCents / 100).toFixed(2);
+    preInput.placeholder = fmtP(Store.preCloseCents);
   }
 
   document.getElementById('stockTitle').textContent = `${Store.stock} 逐笔回放`;
@@ -1281,7 +1295,7 @@ function buildSecondIndex() {
     if (p > 0 && (fc === 0 || fc === 1)) {
       secPrices.push(p);
     }
-    const effP = (p > 0 ? p : runningPrice) / 100.0;
+    const effP = (p > 0 ? p : runningPrice) / Store.priceScale;
     const hands = Store.volHands[i];
     const sh = hands * 100 + Store.oddShares[i];
     const amt = effP * sh;
@@ -1333,9 +1347,9 @@ function buildSecondIndex() {
     const secAmt = buyAmt[k] + sellAmt[k];
     if (pk > 0 && secAmt > 0 && secs[k] >= 12600) {
       cumVwapAmt += secAmt;
-      cumVwapSh += secAmt / (pk / 100.0);
+      cumVwapSh += secAmt / (pk / Store.priceScale);
     }
-    vwapCents[k] = cumVwapSh > 0 ? Math.round((cumVwapAmt / cumVwapSh) * 100) : pk;
+    vwapCents[k] = cumVwapSh > 0 ? Math.round((cumVwapAmt / cumVwapSh) * Store.priceScale) : pk;
     if (pk > 0 && secs[k] >= 12600) {
       if (pk > rHi) { rHi = pk; maxHighIdx = k; }
       if (pk < rLo) { rLo = pk; minLowIdx = k; }
@@ -1349,7 +1363,7 @@ function buildSecondIndex() {
   const signals = [];
   const lastSigSec = { buy: -999, warn: -999, sell: -999, cancelS: -999 };
   // Adaptive thresholds based on stock activity
-  const bigAmtGate = Math.max(3000000, bigThresh * 100 * (runningPrice / 100) * 5); // >= 5 big orders in 5s or 300万
+  const bigAmtGate = Math.max(3000000, bigThresh * 100 * (runningPrice / Store.priceScale) * 5); // >= 5 big orders in 5s or 300万
 
   for (let k = 0; k < uCnt; k++) {
     const tNow = secs[k];
@@ -1362,7 +1376,7 @@ function buildSecondIndex() {
       wMktS += mktSellSh[j];
       wMktB += mktBuySh[j];
     }
-    const pNow = (lastPrice[k] / 100).toFixed(2);
+    const pNow = fmtP(lastPrice[k]);
     if (wBigB >= bigAmtGate && wBigB > wBigS * 1.8 && tNow - lastSigSec.buy >= 25) {
       lastSigSec.buy = tNow;
       signals.push({
@@ -1404,16 +1418,16 @@ function buildSecondIndex() {
   // Auto-extract intraday turning points (high, low, first limit-up, sharpest 60s surge/drop)
   const tps = [];
   if (uCnt > 0) {
-    tps.push({ secIdx: 0, sec: secs[0], color: '#e5e5e5', label: '🏁 起始时刻', detail: `价 ${(lastPrice[0]/100).toFixed(2)}` });
+    tps.push({ secIdx: 0, sec: secs[0], color: '#e5e5e5', label: '🏁 起始时刻', detail: `价 ${fmtP(lastPrice[0])}` });
   }
   if (firstUpIdx >= 0) {
-    tps.push({ secIdx: firstUpIdx, sec: secs[firstUpIdx], color: '#ef4444', label: '🚀 首次触及涨停', detail: `涨停价 ${(limUp/100).toFixed(2)}` });
+    tps.push({ secIdx: firstUpIdx, sec: secs[firstUpIdx], color: '#ef4444', label: '🚀 首次触及涨停', detail: `涨停价 ${fmtP(limUp)}` });
   }
   if (uCnt > 1 && maxHighIdx > 0 && maxHighIdx !== firstUpIdx) {
-    tps.push({ secIdx: maxHighIdx, sec: secs[maxHighIdx], color: '#f97316', label: '⛰️ 日内最高点', detail: `最高 ${(rHi/100).toFixed(2)}` });
+    tps.push({ secIdx: maxHighIdx, sec: secs[maxHighIdx], color: '#f97316', label: '⛰️ 日内最高点', detail: `最高 ${fmtP(rHi)}` });
   }
   if (uCnt > 1 && minLowIdx > 0) {
-    tps.push({ secIdx: minLowIdx, sec: secs[minLowIdx], color: '#22c55e', label: '📉 日内最低点', detail: `最低 ${(rLo/100).toFixed(2)}` });
+    tps.push({ secIdx: minLowIdx, sec: secs[minLowIdx], color: '#22c55e', label: '📉 日内最低点', detail: `最低 ${fmtP(rLo)}` });
   }
   // Sharpest 60s price surge & drop
   let bestUpPct = 0.015, bestUpIdx = -1, bestDnPct = -0.015, bestDnIdx = -1;
@@ -1428,10 +1442,10 @@ function buildSecondIndex() {
     }
   }
   if (bestUpIdx >= 0) {
-    tps.push({ secIdx: bestUpIdx, sec: secs[bestUpIdx], color: '#ef4444', label: `⚡ 最强60s急拉 (+${(bestUpPct*100).toFixed(2)}%)`, detail: `至 ${(lastPrice[bestUpIdx]/100).toFixed(2)}` });
+    tps.push({ secIdx: bestUpIdx, sec: secs[bestUpIdx], color: '#ef4444', label: `⚡ 最强60s急拉 (+${(bestUpPct*100).toFixed(2)}%)`, detail: `至 ${fmtP(lastPrice[bestUpIdx])}` });
   }
   if (bestDnIdx >= 0) {
-    tps.push({ secIdx: bestDnIdx, sec: secs[bestDnIdx], color: '#22c55e', label: `🌊 最快60s跳水 (${(bestDnPct*100).toFixed(2)}%)`, detail: `至 ${(lastPrice[bestDnIdx]/100).toFixed(2)}` });
+    tps.push({ secIdx: bestDnIdx, sec: secs[bestDnIdx], color: '#22c55e', label: `🌊 最快60s跳水 (${(bestDnPct*100).toFixed(2)}%)`, detail: `至 ${fmtP(lastPrice[bestDnIdx])}` });
   }
   // Append top anomaly signals into turning points list (sorted chronologically)
   const sigColors = { buy: '#ef4444', warn: '#facc15', sell: '#22c55e', cancelS: '#38bdf8' };
@@ -1483,7 +1497,7 @@ function applyFilter(jumpEnd = false) {
   const minH = parseInt(document.getElementById('minHands').value, 10) || 0;
   const fSide = document.getElementById('filterSide').value;
   const preVal = parseFloat(document.getElementById('preClose').value);
-  if (!isNaN(preVal) && preVal > 0) Store.preCloseCents = Math.round(preVal * 100);
+  if (!isNaN(preVal) && preVal > 0) Store.preCloseCents = Math.round(preVal * Store.priceScale);
 
   const n = Store.count;
   if (minH <= 0 && fSide === 'all') {
@@ -1599,7 +1613,7 @@ function render() {
 
       let pCls = 'c-white';
       if (p > 0 && pre > 0) pCls = p > pre ? 'c-red' : p < pre ? 'c-green' : 'c-white';
-      let pStr = p > 0 ? (p / 100).toFixed(2) : '';
+      let pStr = p > 0 ? fmtP(p) : '';
       if (p > 0 && limUp > 0 && p >= limUp) pStr += '↑';
       else if (p > 0 && limDn > 0 && p <= limDn) pStr += '↓';
 
@@ -1665,9 +1679,9 @@ function renderAnalysis() {
   document.getElementById('mBigBarS').style.width = (wBigS / totBig * 100).toFixed(1) + '%';
 
   if (Store.limitUpCents > 0) {
-    document.getElementById('mUpPrice').textContent = (Store.limitUpCents / 100).toFixed(2);
+    document.getElementById('mUpPrice').textContent = fmtP(Store.limitUpCents);
     const upSh = SecIdx.upNetCum[k];
-    const upAmt = upSh * (Store.limitUpCents / 100);
+    const upAmt = upSh * (Store.limitUpCents / Store.priceScale);
     document.getElementById('mUpSeal').innerHTML = `<span class="${upSh >= 0 ? 'c-red' : 'c-green'}">${fmtSh(upSh)}</span> <span class="c-gray" style="font-size:11px">(${fmtWan(upAmt)})</span>`;
   } else {
     document.getElementById('mUpPrice').textContent = '未触及';
@@ -1698,13 +1712,13 @@ function renderAnalysis() {
     .sort((a, b) => b[0] - a[0]);
   let maxLv = 1;
   for (const [, v] of levels) { const sum = v[0] + v[1] + v[2]; if (sum > maxLv) maxLv = sum; }
-  const curP = (SecIdx.lastPrice[k] / 100).toFixed(2);
+  const curP = fmtP(SecIdx.lastPrice[k]);
   document.getElementById('ladCurPrice').textContent = `现价 ${curP}`;
   document.getElementById('priceLadder').innerHTML = levels.map(([pc, [b, s, c]]) => {
     const pCls = Store.preCloseCents > 0 ? (pc > Store.preCloseCents ? 'c-red' : pc < Store.preCloseCents ? 'c-green' : 'c-white') : 'c-white';
     const bw = (b / maxLv * 100).toFixed(1), sw = (s / maxLv * 100).toFixed(1), cw = (c / maxLv * 100).toFixed(1);
     return `<div class="lad-row">` +
-      `<span class="${pCls}" style="font-weight:700">${(pc/100).toFixed(2)}</span>` +
+      `<span class="${pCls}" style="font-weight:700">${fmtP(pc)}</span>` +
       `<div class="lad-bar-wrap"><div class="lad-b" style="width:${bw}%"></div><div class="lad-s" style="width:${sw}%"></div><div class="lad-c" style="width:${cw}%"></div></div>` +
       `<span class="c-red" style="text-align:right">${b > 0 ? (b/100).toFixed(0)+'手' : ''}</span>` +
       `<span class="c-green" style="text-align:right">${s > 0 ? (s/100).toFixed(0)+'手' : ''}</span>` +
@@ -1808,7 +1822,7 @@ function drawMiniChart(curK) {
   ctx.beginPath(); ctx.moveTo(curX, 0); ctx.lineTo(curX, H); ctx.stroke();
 
   document.getElementById('chartCursorInfo').textContent =
-    `${fmtTimeSec(SecIdx.secs[curK])} · 价 ${(SecIdx.lastPrice[curK]/100).toFixed(2)}`;
+    `${fmtTimeSec(SecIdx.secs[curK])} · 价 ${fmtP(SecIdx.lastPrice[curK])}`;
 }
 
 // ===== Playback Engine =====
@@ -1921,7 +1935,7 @@ viewport.addEventListener('click', (e) => {
   pausePlayback();
   const i = parseInt(row.dataset.i, 10);
   const fc = Store.flagCode[i], s = Store.seq[i], csec = Store.cancelSec[i];
-  const p = (Store.priceCents[i] / 100).toFixed(2);
+  const p = fmtP(Store.priceCents[i]);
   const sh = Store.volHands[i] * 100 + Store.oddShares[i];
   showToast(`#${i} ${fmtTimeSec(Store.timeSec[i])} 价=${p} ${Store.volHands[i]}手(${sh}股) ${FLAG_STR[fc]} Seq=${s}` + (csec > 0 ? ` 撤单耗时=${csec}s` : ''), 3500);
 
@@ -2344,7 +2358,7 @@ function drawTongdaxinFS(curK) {
       const col = g < 7 ? '#ff3b30' : g > 7 ? '#28d74b' : '#ffffff';
       ctx.fillStyle = col;
       ctx.textAlign = 'right';
-      ctx.fillText((gp / 100).toFixed(2), padL - 5, gy + 4);
+      ctx.fillText(fmtP(gp), padL - 5, gy + 4);
       ctx.textAlign = 'left';
       ctx.fillText(Math.abs(pct).toFixed(2) + '%', padL + plotW + 5, gy + 4);
     }
@@ -2503,7 +2517,7 @@ function drawTongdaxinFS(curK) {
       ctx.stroke(); ctx.setLineDash([]);
       const hp = SecIdx.lastPrice[hk], hpct = (hp - pre) / pre * 100;
       document.getElementById('fsHeadHover').textContent =
-        `${fmtTimeSec(SecIdx.secs[hk])} 价${(hp/100).toFixed(2)}(${hpct>=0?'+':''}${hpct.toFixed(2)}%) 均${(SecIdx.vwapCents[hk]/100).toFixed(2)}`;
+        `${fmtTimeSec(SecIdx.secs[hk])} 价${fmtP(hp)}(${hpct>=0?'+':''}${hpct.toFixed(2)}%) 均${fmtP(SecIdx.vwapCents[hk])}`;
     }
   }
 }
@@ -2690,7 +2704,7 @@ function drawTongdaxinKline(curK, periodMin) {
       ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
     }
     ctx.fillStyle = gp > pre ? '#ff3b30' : gp < pre ? '#28d74b' : '#eee';
-    ctx.textAlign = 'right'; ctx.fillText((gp / 100).toFixed(2), padL - 5, gy + 4);
+    ctx.textAlign = 'right'; ctx.fillText(fmtP(gp), padL - 5, gy + 4);
     ctx.textAlign = 'left'; ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(1) + '%', padL + plotW + 5, gy + 4);
   }
 
@@ -2756,7 +2770,7 @@ function drawTongdaxinKline(curK, periodMin) {
       if (!started) { ctx.moveTo(cx, my); started = true; } else ctx.lineTo(cx, my);
     }
     ctx.strokeStyle = mCol; ctx.lineWidth = 1.2; ctx.stroke();
-    if (lastMA > 0) maText += `MA${mLen}:${(lastMA/100).toFixed(2)} `;
+    if (lastMA > 0) maText += `MA${mLen}:${fmtP(lastMA)} `;
   }
   ctx.fillStyle = '#ddd'; ctx.textAlign = 'left';
   ctx.fillText(maText, padL + 5, padT + 12);
@@ -2797,7 +2811,7 @@ function drawTongdaxinKline(curK, periodMin) {
       ctx.stroke(); ctx.setLineDash([]);
       const chg = (c.c - c.o) / c.o * 100;
       document.getElementById('fsHeadHover').textContent =
-        `${fmtTimeSec(c.startSec).slice(0,5)} 开${(c.o/100).toFixed(2)} 高${(c.h/100).toFixed(2)} 低${(c.l/100).toFixed(2)} 收${(c.c/100).toFixed(2)}(${chg>=0?'+':''}${chg.toFixed(2)}%) 买${fmtWan(c.buyAmt)} 卖${fmtWan(c.sellAmt)}`;
+        `${fmtTimeSec(c.startSec).slice(0,5)} 开${fmtP(c.o)} 高${fmtP(c.h)} 低${fmtP(c.l)} 收${fmtP(c.c)}(${chg>=0?'+':''}${chg.toFixed(2)}%) 买${fmtWan(c.buyAmt)} 卖${fmtWan(c.sellAmt)}`;
     }
   }
 }
@@ -2823,7 +2837,7 @@ function renderIntradayAnalysis(k) {
   const vwap = SecIdx.vwapCents[k];
   const pre = Store.preCloseCents || SecIdx.lastPrice[0] || 1000;
   const openP = SecIdx.lastPrice[0] || pre;
-  const chg = (p - pre) / 100;
+  const chg = (p - pre) / Store.priceScale;
   const pct = (p - pre) / pre * 100;
   const vwapDiff = vwap > 0 ? (p - vwap) / vwap * 100 : 0;
   const hi = SecIdx.runHigh[k], lo = SecIdx.runLow[k];
@@ -2866,7 +2880,7 @@ function renderIntradayAnalysis(k) {
     }
   } else if (atLimitDn) {
     stateText = '💣 跌停承压 / 核按钮'; stateCls = 'c-green';
-    noteText = `跌停 ${(p/100).toFixed(2)}，观察是否有大买单翘板。`;
+    noteText = `跌停 ${fmtP(p)}，观察是否有大买单翘板。`;
   } else if (vwapDiff >= 0.5 && score >= 62) {
     stateText = '🚀 均线上方强势推进'; stateCls = 'c-red';
     noteText = `高出均价 +${vwapDiff.toFixed(2)}%，30s 大单 ${bigNet30>=0?'+':''}${fmtWan(bigNet30)}。`;
@@ -2886,23 +2900,23 @@ function renderIntradayAnalysis(k) {
 
   // Update Header & Right Quote Table
   const pCls = pct > 0.01 ? 'c-red' : pct < -0.01 ? 'c-green' : 'c-white';
-  document.getElementById('fsHeadPrice').innerHTML = `<span class="${pCls}">${(p/100).toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(2)}%)</span>`;
-  document.getElementById('fsHeadVwap').textContent = `均价 ${(vwap/100).toFixed(2)}`;
+  document.getElementById('fsHeadPrice').innerHTML = `<span class="${pCls}">${fmtP(p)} (${pct>=0?'+':''}${pct.toFixed(2)}%)</span>`;
+  document.getElementById('fsHeadVwap').textContent = `均价 ${fmtP(vwap)}`;
   document.getElementById('fsStockBanner').textContent = Store.stock || 'L2 复盘';
   document.getElementById('fsScoreLabel').innerHTML = `多空 <b class="${score>=60?'c-red':score<=40?'c-green':'c-yellow'}">${score}</b>`;
 
   const setEl = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; };
-  setEl('qNow', `<span class="${pCls}">${(p/100).toFixed(2)}</span>`);
-  setEl('qOpen', `<span class="${openP>pre?'c-red':openP<pre?'c-green':'c-white'}">${(openP/100).toFixed(2)}</span>`);
-  setEl('qChg', `<span class="${pCls}">${chg>=0?'+':''}${chg.toFixed(2)}</span>`);
-  setEl('qHigh', (hi/100).toFixed(2));
+  setEl('qNow', `<span class="${pCls}">${fmtP(p)}</span>`);
+  setEl('qOpen', `<span class="${openP>pre?'c-red':openP<pre?'c-green':'c-white'}">${fmtP(openP)}</span>`);
+  setEl('qChg', `<span class="${pCls}">${chg>=0?'+':''}${chg.toFixed(Store.priceDec)}</span>`);
+  setEl('qHigh', fmtP(hi));
   setEl('qPct', `<span class="${pCls}">${pct>=0?'+':''}${pct.toFixed(2)}%</span>`);
-  setEl('qLow', (lo/100).toFixed(2));
-  setEl('qPre', (pre/100).toFixed(2));
-  setEl('qVwap', (vwap/100).toFixed(2));
+  setEl('qLow', fmtP(lo));
+  setEl('qPre', fmtP(pre));
+  setEl('qVwap', fmtP(vwap));
   setEl('qAmp', amp.toFixed(2) + '%');
-  setEl('qUp', Store.limitUpCents > 0 ? (Store.limitUpCents/100).toFixed(2) : '--');
-  setEl('qDn', Store.limitDownCents > 0 ? (Store.limitDownCents/100).toFixed(2) : '--');
+  setEl('qUp', Store.limitUpCents > 0 ? fmtP(Store.limitUpCents) : '--');
+  setEl('qDn', Store.limitDownCents > 0 ? fmtP(Store.limitDownCents) : '--');
   setEl('qNet30', `<span class="${net30>=0?'c-red':'c-green'}">${net30>=0?'+':''}${fmtWan(net30)}</span>`);
   setEl('qBig30', `<span class="${bigNet30>=0?'c-red':'c-green'}">${bigNet30>=0?'+':''}${fmtWan(bigNet30)}</span>`);
   setEl('qFlash30', fmtSh(wFBC));
@@ -2956,7 +2970,7 @@ function renderIntradayAnalysis(k) {
     const lv = askLevels[i];
     if (lv) {
       const pc = lv[0], col = pc > pre ? 'c-red' : pc < pre ? 'c-green' : 'c-white';
-      askHTML += `<div class="ob-row"><span class="ob-lbl">卖${cnNums[i]}</span><span class="ob-p ${col}">${(pc/100).toFixed(2)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
+      askHTML += `<div class="ob-row"><span class="ob-lbl">卖${cnNums[i]}</span><span class="ob-p ${col}">${fmtP(pc)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
     } else {
       askHTML += `<div class="ob-row"><span class="ob-lbl">卖${cnNums[i]}</span><span class="ob-p c-gray">--</span><span class="ob-v c-gray">--</span></div>`;
     }
@@ -2968,7 +2982,7 @@ function renderIntradayAnalysis(k) {
     const lv = bidLevels[i];
     if (lv) {
       const pc = lv[0], col = pc > pre ? 'c-red' : pc < pre ? 'c-green' : 'c-white';
-      bidHTML += `<div class="ob-row"><span class="ob-lbl">买${cnNums[i]}</span><span class="ob-p ${col}">${(pc/100).toFixed(2)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
+      bidHTML += `<div class="ob-row"><span class="ob-lbl">买${cnNums[i]}</span><span class="ob-p ${col}">${fmtP(pc)}</span><span class="ob-v">${lv[1].vol}</span></div>`;
     } else {
       bidHTML += `<div class="ob-row"><span class="ob-lbl">买${cnNums[i]}</span><span class="ob-p c-gray">--</span><span class="ob-v c-gray">--</span></div>`;
     }
@@ -2978,20 +2992,20 @@ function renderIntradayAnalysis(k) {
   let totAskV = 0, totAskW = 0, totBidV = 0, totBidW = 0;
   for (const [pc, o] of askLevels) { totAskV += o.vol; totAskW += pc * o.vol; }
   for (const [pc, o] of bidLevels) { totBidV += o.vol; totBidW += pc * o.vol; }
-  const askAvg = totAskV > 0 ? (totAskW / totAskV / 100).toFixed(2) : '--';
-  const bidAvg = totBidV > 0 ? (totBidW / totBidV / 100).toFixed(2) : '--';
+  const askAvg = totAskV > 0 ? (totAskW / totAskV / Store.priceScale).toFixed(Store.priceDec) : '--';
+  const bidAvg = totBidV > 0 ? (totBidW / totBidV / Store.priceScale).toFixed(Store.priceDec) : '--';
   document.getElementById('obSummary').innerHTML =
     `<div class="ob-sum"><span class="c-gray">卖均 <b class="c-red">${askAvg}</b></span><span class="c-gray">总卖 <b class="c-yellow">${totAskV}</b></span></div>` +
     `<div class="ob-sum"><span class="c-gray">买均 <b class="c-green">${bidAvg}</b></span><span class="c-gray">总买 <b class="c-yellow">${totBidV}</b></span></div>`;
 
   // Ask1 & Bid1 5-column queue matrix
   const a1 = askLevels[0];
-  document.getElementById('qAsk1P').textContent = a1 ? (a1[0]/100).toFixed(2) : '--';
+  document.getElementById('qAsk1P').textContent = a1 ? fmtP(a1[0]) : '--';
   document.getElementById('qAsk1Info').textContent = a1 && a1[1].q.length > 0 ? `${(a1[1].vol/a1[1].q.length).toFixed(1)}/笔 ${a1[1].q.length}笔` : '--';
   document.getElementById('qAsk1Grid').innerHTML = a1 ? a1[1].q.slice(0, 35).map((v) => `<span class="${v>=50?'c-cyan':'c-yellow'}">${v}</span>`).join('') : '';
 
   const b1 = bidLevels[0];
-  document.getElementById('qBid1P').textContent = b1 ? (b1[0]/100).toFixed(2) : '--';
+  document.getElementById('qBid1P').textContent = b1 ? fmtP(b1[0]) : '--';
   document.getElementById('qBid1Info').textContent = b1 && b1[1].q.length > 0 ? `${(b1[1].vol/b1[1].q.length).toFixed(1)}/笔 ${b1[1].q.length}笔` : '--';
   document.getElementById('qBid1Grid').innerHTML = b1 ? b1[1].q.slice(0, 35).map((v) => `<span class="${v>=50?'c-cyan':'c-yellow'}">${v}</span>`).join('') : '';
 
@@ -3008,7 +3022,7 @@ function renderIntradayAnalysis(k) {
     const vCol = v >= 500 ? 'c-purple' : v >= 50 ? 'c-cyan' : 'c-yellow';
     ltHTML += `<div class="lt-row">` +
       `<span class="c-gray">${fmtTimeSec(Store.timeSec[i])}</span>` +
-      `<span class="${pCol}" style="text-align:right;font-weight:600">${pc>0?(pc/100).toFixed(2):'市价'}</span>` +
+      `<span class="${pCol}" style="text-align:right;font-weight:600">${pc>0?fmtP(pc):'市价'}</span>` +
       `<span class="${vCol}" style="text-align:right;padding-right:6px;font-weight:600">${v}</span>` +
       `<span class="${fCol}" style="font-weight:700">${FLAG_DISP[fc]}</span></div>`;
   }

@@ -33,9 +33,15 @@ func usage() {
     --interval int  轮询间隔秒数（默认 60）
     --zxg           仅关注自选股
   tdx-cli trade <subcmd>                交易网关 (health|assets|orders|capacity|submit|cancel)
-  tdx-cli l2 [flags]                    直接从通达信内存读取当前股完整 L2 逐笔委托
-    --serve         启动通达信 6 栏风格 HTML 复盘页（默认 http://127.0.0.1:19878）
-    --out path      导出全量 CSV 文件（gzip 传输，秒级导出百万条）
+  tdx-cli l2 [代码或名称...] [flags]    从通达信内存读取完整 L2 逐笔委托并归档云盘
+    --zxg           一键批量归档【自选股第一页】全部股票与 ETF（自动剔除指数、跳过已归档）
+    --zxg-rows int  自选股第一页读取行数（默认 35）
+    --dry-run       仅预览 --zxg 待归档清单与云盘已归档状态，不实际切股下载
+    --archive       加载当前股（或指定代码列表）全天逐笔并归档至 Google Drive (.csv.gz)
+    --force         批量归档时强制重新拉取覆盖当日已有归档
+    --date str      归档文件日期前缀 YYYYMMDD（默认自动取最近交易日）
+    --serve         启动通达信风格 HTML 逐笔+分时回放工作台（默认 http://127.0.0.1:19878）
+    --out path      导出全量 CSV 文件（支持 .csv 或 .csv.gz）
     --start str     起始时间 HH:MM:SS
     --end str       截止时间 HH:MM:SS
     --limit int     最多输出条数
