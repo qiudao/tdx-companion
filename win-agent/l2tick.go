@@ -119,13 +119,26 @@ func activateTdxXiPanel(hwnd uintptr) (listX, listY int32, ok bool) {
 	}
 	procSetForegroundWindowL2.Call(hwnd)
 	time.Sleep(80 * time.Millisecond)
-	_, title := findTdxWindow()
-	if detectTdxChartType(hwnd, title) != "min" {
+	for try := 0; try < 2; try++ {
+		_, title := findTdxWindow()
+		if detectTdxChartType(hwnd, title) == "min" {
+			break
+		}
 		for _, c := range collectVisibleChildren(hwnd, 90) {
-			if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W > 200 {
+			if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W >= 400 && c.W <= 800 {
 				clickScreenPoint(c.X+18, c.Y+c.H/2)
 				time.Sleep(450 * time.Millisecond)
 				break
+			}
+		}
+		_, title = findTdxWindow()
+		if detectTdxChartType(hwnd, title) != "min" {
+			for _, c := range collectVisibleChildren(hwnd, 90) {
+				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 250 && c.W <= 410 {
+					clickScreenPoint(c.X+int32(float64(c.W)*0.25), c.Y+c.H/2)
+					time.Sleep(450 * time.Millisecond)
+					break
+				}
 			}
 		}
 	}

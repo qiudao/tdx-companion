@@ -374,27 +374,42 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 	procPostMessageW.Call(hwnd, uwmStock, uintptr(wParamBase+codeNum), 0)
 	time.Sleep(550 * time.Millisecond)
 
-	_, title := findTdxWindow()
-	if detectTdxChartType(hwnd, title) != "min" {
-		children := collectVisibleChildren(hwnd, 90)
-		for _, c := range children {
-			if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W > 200 {
-				clickScreenPoint(c.X+18, c.Y+c.H/2) // "分时" cell 0
-				time.Sleep(500 * time.Millisecond)
-				break
+	ensureNormalMinView := func() {
+		for try := 0; try < 3; try++ {
+			_, curTitle := findTdxWindow()
+			if detectTdxChartType(hwnd, curTitle) == "min" {
+				return
+			}
+			for _, c := range collectVisibleChildren(hwnd, 90) {
+				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W >= 400 && c.W <= 800 {
+					clickScreenPoint(c.X+18, c.Y+c.H/2) // "分时" cell 0
+					time.Sleep(450 * time.Millisecond)
+					break
+				}
+			}
+			_, curTitle = findTdxWindow()
+			if detectTdxChartType(hwnd, curTitle) == "min" {
+				return
+			}
+			// If inside 超盘回放 (where ctrl_id 215 is hidden), toggle 超盘 off
+			for _, c := range collectVisibleChildren(hwnd, 90) {
+				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 250 && c.W <= 410 {
+					clickScreenPoint(c.X+int32(float64(c.W)*0.25), c.Y+c.H/2)
+					time.Sleep(450 * time.Millisecond)
+					break
+				}
 			}
 		}
 	}
 
+	ensureNormalMinView()
+
 	// Click "超盘" (cell 2 of 10 on top-right toolbar CFQS_SwitchEx ctrl_id 218)
 	clickedSuper := false
-	var returnX int32
-	children := collectVisibleChildren(hwnd, 90)
-	for _, c := range children {
-		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 200 && c.W <= 600 {
+	for _, c := range collectVisibleChildren(hwnd, 90) {
+		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 250 && c.W <= 410 {
 			superX := c.X + int32(float64(c.W)*0.25)
 			superY := c.Y + c.H/2
-			returnX = c.X + int32(float64(c.W)*0.95)
 			clickScreenPoint(superX, superY)
 			clickedSuper = true
 			break
@@ -404,13 +419,13 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 		return "", fmt.Errorf("could not locate CFQS_SwitchEx ctrl_id 218 (超盘 button) on intraday chart")
 	}
 
-	// Poll zst_cache for newly downloaded .img file (typically <0.8s)
+	// Poll zst_cache for newly downloaded .img file (allow up to 20s for slower SZSE downloads)
 	var foundPath string
 	var prevSize int64
 	stableHits := 0
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(160 * time.Millisecond)
+		time.Sleep(180 * time.Millisecond)
 		p := findCachedBookImg(mktPrefix, code, wantDate)
 		if p == "" {
 			continue
@@ -431,21 +446,8 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 		}
 	}
 
-	// Exit 超盘回放 cleanly: press Esc, and if still in replay, click 返回/分时
-	procKeybdEventL2.Call(0x1B, 0, 0, 0)
-	time.Sleep(20 * time.Millisecond)
-	procKeybdEventL2.Call(0x1B, 0, 0x0002, 0)
-	time.Sleep(220 * time.Millisecond)
-	if returnX > 0 {
-		// Re-check ctrl_id 213 "分时" cell 0 to guarantee normal intraday view
-		for _, c := range collectVisibleChildren(hwnd, 90) {
-			if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W > 200 {
-				clickScreenPoint(c.X+18, c.Y+c.H/2)
-				time.Sleep(180 * time.Millisecond)
-				break
-			}
-		}
-	}
+	time.Sleep(250 * time.Millisecond)
+	ensureNormalMinView()
 
 	if foundPath == "" {
 		return "", fmt.Errorf("timed out waiting for zst_cache/%s%s_*.img after clicking 超盘", mktPrefix, code)
