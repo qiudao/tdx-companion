@@ -718,6 +718,180 @@
     display: flex; align-items: center; justify-content: space-between;
     font-size: 11px; color: #888;
   }
+
+  /* Tab 3: Real-Time Watchlist Page-1 & Wyckoff L2 Strategy Radar */
+  .radar-workspace {
+    display: none;
+    flex-direction: column;
+    width: 100%;
+    height: calc(100vh - 36px);
+    background: #050507;
+    overflow: hidden;
+  }
+  .radar-workspace.show { display: flex; }
+  .radar-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #101015;
+    border-bottom: 1px solid #5a0000;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .radar-cfg-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px 10px;
+    background: #0b0b0f;
+    border-bottom: 1px solid #2c2c35;
+    font-size: 11px;
+    color: #aaa;
+    flex-shrink: 0;
+  }
+  .radar-cfg-bar input {
+    width: 58px;
+    background: #000;
+    color: #facc15;
+    border: 1px solid #3f3f46;
+    border-radius: 3px;
+    padding: 1px 4px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .radar-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 35% 34% 31%;
+    overflow: hidden;
+  }
+  .rd-col {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    border-right: 1px solid #450a0a;
+    overflow: hidden;
+  }
+  .rd-col:last-child { border-right: none; }
+  .rd-head {
+    padding: 6px 9px;
+    background: #140c0c;
+    border-bottom: 1px solid #5a0000;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .rd-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .wl-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .wl-table th {
+    position: sticky;
+    top: 0;
+    background: #121218;
+    color: #9ca3af;
+    text-align: right;
+    padding: 4px 6px;
+    border-bottom: 1px solid #333;
+    font-weight: 600;
+    z-index: 1;
+  }
+  .wl-table th:first-child { text-align: left; }
+  .wl-table td {
+    padding: 4px 6px;
+    text-align: right;
+    border-bottom: 1px solid #18181f;
+    cursor: pointer;
+  }
+  .wl-table td:first-child { text-align: left; }
+  .wl-table tr:hover { background: #1c1917; }
+  .wl-table tr.is-focus { background: rgba(250, 204, 21, 0.12); }
+  .wl-table tr.is-peer td:first-child { border-left: 3px solid #ef4444; }
+  .badge-mini {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    margin-left: 3px;
+    font-weight: 700;
+  }
+  .bg-peer { background: #450a0a; color: #fca5a5; }
+  .bg-focus { background: #713f12; color: #fef08a; }
+  .rd-hero {
+    padding: 8px 10px;
+    border-bottom: 1px solid #3f1d1d;
+    background: linear-gradient(180deg, #160b0b 0%, #09090c 100%);
+    flex-shrink: 0;
+  }
+  .rd-ruler {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+    margin-top: 7px;
+  }
+  .rd-lvl {
+    background: #111116;
+    border: 1px solid #27272a;
+    border-radius: 4px;
+    padding: 3px 5px;
+    text-align: center;
+    font-size: 10.5px;
+  }
+  .rd-lvl.near { border-color: #facc15; background: #261f06; }
+  .rd-metrics {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid #27272a;
+    flex-shrink: 0;
+  }
+  .rd-mbox {
+    background: #0f0f14;
+    border: 1px solid #27272a;
+    border-radius: 4px;
+    padding: 5px 7px;
+  }
+  .rd-sig-card {
+    margin: 6px 8px;
+    padding: 7px 9px;
+    border-radius: 5px;
+    background: #101016;
+    border-left: 4px solid #52525b;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .rd-sig-card:hover { background: #181822; }
+  .rd-sig-card.STRONG_BUY { border-left-color: #22c55e; background: rgba(20, 83, 45, 0.24); }
+  .rd-sig-card.BUY { border-left-color: #4ade80; background: rgba(20, 83, 45, 0.14); }
+  .rd-sig-card.SELL { border-left-color: #f97316; background: rgba(124, 45, 18, 0.24); }
+  .rd-sig-card.WARN { border-left-color: #ef4444; background: rgba(127, 29, 29, 0.24); }
+  .rd-sig-card.INFO { border-left-color: #38bdf8; }
+  .rd-action-pill {
+    margin-top: 4px;
+    padding: 3px 6px;
+    border-radius: 3px;
+    background: rgba(250, 204, 21, 0.13);
+    color: #fef08a;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
 </style>
 </head>
 <body>
@@ -727,6 +901,7 @@
   <div class="tab-group" id="mainTabs">
     <button class="tab-btn active" data-tab="l2">📋 逐笔委托</button>
     <button class="tab-btn" data-tab="fs">📈 分时回放</button>
+    <button class="tab-btn" data-tab="radar">🎯 实时策略雷达</button>
   </div>
   <span class="sep">|</span>
   <button class="btn btn-primary" id="btnSync" title="从通达信内存拉取并自动本地缓存">⚡ 同步通达信</button>
@@ -924,8 +1099,141 @@
   </div>
 </div>
 
+<!-- Tab 3: Real-Time Watchlist Page-1 & Wyckoff L2 Strategy Radar -->
+<div class="radar-workspace" id="radarWorkspace">
+  <div class="radar-bar">
+    <div class="tab-group" id="rdModeGroup">
+      <button class="tab-btn active" data-rmode="live">🟢 实盘直连 (通达信内存+自选首页)</button>
+      <button class="tab-btn" data-rmode="replay">⏪ 历史实盘演练 (四表同步回放)</button>
+    </div>
+    <span id="rdReplayCtrls" style="display:none;align-items:center;gap:6px;">
+      <span class="c-gray">归档日</span>
+      <select id="rdDateSelect" class="sm-input" style="width:92px;"><option value="20261211">20261211</option></select>
+      <input type="text" id="rdClockInput" class="sm-input" value="14:57:00" style="width:74px;" title="演练时刻 HH:MM:SS">
+      <button class="btn" id="btnRdJump">跳转</button>
+      <button class="btn btn-primary" id="btnRdPlay">▶ 演练播放 (5×)</button>
+      <button class="btn btn-active" id="btnRdBacktest" title="秒级扫描全天所有触发的买卖/预警信号">🔍 一键回测全天信号</button>
+    </span>
+    <span class="spacer"></span>
+    <label style="cursor:pointer;color:#facc15;font-weight:600;"><input type="checkbox" id="chkRdVoice" checked> 🔔 信号语音/提示音</label>
+    <span id="rdStatusBadge" class="c-cyan" style="font-weight:600;">等待刷新...</span>
+  </div>
+
+  <div class="radar-cfg-bar">
+    <span class="c-yellow" style="font-weight:700;">⚙️ 威科夫锚点 &amp; 仓位计划:</span>
+    <span>主盯 <input type="text" id="cfgFocusCode" value="000158" style="width:56px;color:#35d4ff;"></span>
+    <label style="cursor:pointer;"><input type="checkbox" id="cfgAutoTrack" checked> 跟随通达信切股</label>
+    <span>底仓(成) <input type="number" id="cfgBasePos" step="0.5" value="1" style="width:38px;"></span>
+    <span>上限(成) <input type="number" id="cfgMaxPos" step="0.5" value="3" style="width:38px;"></span>
+    <span>建仓VWAP <input type="number" id="cfgCostVwap" step="0.01" value="23.47"></span>
+    <span>冰线(-5%) <input type="number" id="cfgIceLine" step="0.01" value="22.60"></span>
+    <span>深水(-7%) <input type="number" id="cfgDeepDip" step="0.01" value="22.15"></span>
+    <span>6日AVWAP <input type="number" id="cfgBoxAvwap" step="0.01" value="24.46"></span>
+    <span>套牢解放线 <input type="number" id="cfgTrapVwap" step="0.01" value="25.12"></span>
+    <span>联动池 <input type="text" id="cfgPeers" value="002261,600839,600410,002197,002642" style="width:215px;color:#e5e7eb;"></span>
+    <button class="btn btn-primary" id="btnSaveRdCfg" style="padding:1px 8px;">💾 保存锚点</button>
+  </div>
+
+  <div class="radar-grid">
+    <!-- Col 1: Watchlist Page 1 Five-Level & Sector Resonance -->
+    <div class="rd-col">
+      <div class="rd-head">
+        <span>📡 自选股第一页 · 五档盘口 &amp; 封单共振</span>
+        <span id="rdSectorMood" class="c-yellow">--</span>
+      </div>
+      <div class="rd-scroll">
+        <table class="wl-table">
+          <thead>
+            <tr>
+              <th>股票</th>
+              <th>现价</th>
+              <th>涨幅</th>
+              <th>均价</th>
+              <th>成交</th>
+              <th>五档买/卖(万)</th>
+              <th>封单 / 异动</th>
+            </tr>
+          </thead>
+          <tbody id="rdWatchBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Col 2: Focus Dragon Millisecond L2 Order-ID Microstructure -->
+    <div class="rd-col">
+      <div class="rd-head">
+        <span>🔬 主盯股 · 毫秒级双逐笔委托号还原</span>
+        <span id="rdScanInfo" class="c-gray">--</span>
+      </div>
+      <div class="rd-hero">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;">
+          <div>
+            <span id="rdFocusName" style="font-size:18px;font-weight:800;color:#ffd700;">常山北明</span>
+            <span id="rdFocusCode" class="c-gray" style="font-size:12px;margin-left:4px;">000158</span>
+          </div>
+          <div style="text-align:right;">
+            <span id="rdFocusPrice" style="font-size:20px;font-weight:800;">--</span>
+            <span id="rdFocusPct" style="font-size:14px;font-weight:700;margin-left:6px;">--</span>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:11.5px;">
+          <span id="rdGearBadge" class="c-cyan" style="font-weight:700;">--</span>
+          <span>分时均价 <b id="rdFocusVwap" class="c-yellow">--</b> | 高 <b id="rdFocusHigh" class="c-red">--</b> 低 <b id="rdFocusLow" class="c-green">--</b></span>
+        </div>
+        <div class="rd-ruler" id="rdRuler"></div>
+      </div>
+
+      <div class="rd-metrics">
+        <div class="rd-mbox">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;">
+            <span>近60s 还原大单净额(&gt;=100万)</span><span id="rdBig15s" class="c-cyan">15s: --</span>
+          </div>
+          <div id="rdBig60sVal" style="font-size:15px;font-weight:800;margin:3px 0;">--</div>
+          <div style="font-size:10.5px;color:#9ca3af;" id="rdBig60sSub">主买 -- / 主卖 --</div>
+        </div>
+        <div class="rd-mbox">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;">
+            <span>近60s 卖/买均笔比(暗盘派发)</span><span id="rdRatioTag">--</span>
+          </div>
+          <div id="rdRatioVal" style="font-size:15px;font-weight:800;margin:3px 0;">--</div>
+          <div style="font-size:10.5px;color:#9ca3af;" id="rdActive60sSub">60s主动净额: --</div>
+        </div>
+        <div class="rd-mbox">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;">
+            <span>近60s 闪电快撤率(&lt;=3s)</span><span>量化托单识别</span>
+          </div>
+          <div id="rdFastCancelVal" style="font-size:14px;font-weight:700;margin:2px 0;">--</div>
+          <div style="font-size:10.5px;color:#9ca3af;" id="rdCancel30sSub">30s买撤 -- / 卖撤 --</div>
+        </div>
+        <div class="rd-mbox">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;">
+            <span>内存逐笔缓冲状态</span><span id="rdClockLabel" class="c-yellow">--:--:--</span>
+          </div>
+          <div id="rdBufCounts" style="font-size:13px;font-weight:700;margin:2px 0;color:#e5e7eb;">--</div>
+          <div style="font-size:10.5px;color:#9ca3af;" id="rdDistSub">距冰线 -- | 距AVWAP --</div>
+        </div>
+      </div>
+
+      <div class="rd-head" style="background:#0d0d12;border-top:1px solid #27272a;">
+        <span>⚡ 近60s 委托号还原百万/千万级主动扫砸单 &amp; 大额撤单</span>
+        <span id="rdSweepCnt" class="c-gray">0 笔</span>
+      </div>
+      <div class="rd-scroll" id="rdSweepList" style="padding:4px 8px;font-size:11.5px;"></div>
+    </div>
+
+    <!-- Col 3: Actionable Strategy Signal Feed -->
+    <div class="rd-col">
+      <div class="rd-head">
+        <span>🎯 实时策略作战信号 (点历史信号即刻跳转盘口)</span>
+        <span id="rdSigCount" class="c-yellow">0 条</span>
+      </div>
+      <div class="rd-scroll" id="rdSigFeed"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Bottom playback control bar -->
-<div class="playbar">
+<div class="playbar" id="bottomPlaybar">
   <button class="play-btn" id="btnPlay">▶ 播放</button>
   <div class="speed-group" id="speedGroup">
     <button class="spd-btn" data-spd="0.5">0.5×</button>
@@ -2225,8 +2533,16 @@ document.getElementById('mainTabs').addEventListener('click', (e) => {
   document.querySelectorAll('#mainTabs .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
   document.getElementById('l2Workspace').style.display = tab === 'l2' ? 'flex' : 'none';
   document.getElementById('fsWorkspace').classList.toggle('show', tab === 'fs');
-  if (tab === 'fs') renderIntraday();
-  else { render(); renderAnalysis(); }
+  document.getElementById('radarWorkspace').classList.toggle('show', tab === 'radar');
+  document.getElementById('statsBar').style.display = tab === 'radar' ? 'none' : 'flex';
+  document.getElementById('bottomPlaybar').style.display = tab === 'radar' ? 'none' : 'flex';
+  if (tab === 'radar') {
+    startRadarLoop();
+  } else {
+    stopRadarLoop();
+    if (tab === 'fs') renderIntraday();
+    else { render(); renderAnalysis(); }
+  }
 });
 
 document.getElementById('fsModeGroup').addEventListener('click', (e) => {
@@ -3097,6 +3413,361 @@ fsCanvas.addEventListener('mouseleave', () => {
   if (activeTab === 'fs' && SecIdx.n > 0) renderIntraday();
 });
 window.addEventListener('mouseup', () => { fsDragging = false; });
+
+// ===================== Tab 3: Real-Time Watchlist & Wyckoff L2 Strategy Radar =====================
+const RadarUI = {
+  mode: 'live',
+  timer: null,
+  replayTimer: null,
+  cfgLoaded: false,
+  seenSigIds: new Set(),
+  backtestSigs: null,
+};
+
+function playSignalTone(level) {
+  if (!document.getElementById('chkRdVoice').checked) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (level === 'STRONG_BUY' || level === 'BUY') {
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.12);
+    } else if (level === 'SELL' || level === 'WARN') {
+      osc.frequency.setValueAtTime(520, ctx.currentTime);
+      osc.frequency.setValueAtTime(340, ctx.currentTime + 0.15);
+    } else {
+      osc.frequency.setValueAtTime(600, ctx.currentTime);
+    }
+    gain.gain.setValueAtTime(0.14, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.34);
+  } catch (_) {}
+}
+
+function speakSignal(sig) {
+  if (!document.getElementById('chkRdVoice').checked) return;
+  playSignalTone(sig.level);
+  try {
+    if ('speechSynthesis' in window && (sig.level === 'STRONG_BUY' || sig.level === 'BUY' || sig.level === 'SELL' || sig.level === 'WARN')) {
+      window.speechSynthesis.cancel();
+      const cleanTitle = sig.title.replace(/[^\u4e00-\u9fa5a-zA-Z0-9.%+-]/g, '');
+      const u = new SpeechSynthesisUtterance(`${sig.stock} ${sig.price.toFixed(2)}，${cleanTitle}`);
+      u.lang = 'zh-CN';
+      u.rate = 1.25;
+      window.speechSynthesis.speak(u);
+    }
+  } catch (_) {}
+}
+
+function syncConfigInputs(cfg) {
+  if (!cfg || RadarUI.cfgLoaded) return;
+  RadarUI.cfgLoaded = true;
+  document.getElementById('cfgFocusCode').value = cfg.focus_code || '000158';
+  document.getElementById('cfgAutoTrack').checked = !!cfg.auto_track_tdx;
+  document.getElementById('cfgBasePos').value = cfg.base_pos_layers ?? 1;
+  document.getElementById('cfgMaxPos').value = cfg.max_pos_layers ?? 3;
+  document.getElementById('cfgCostVwap').value = cfg.cost_vwap ?? 23.47;
+  document.getElementById('cfgIceLine').value = cfg.ice_line ?? 22.60;
+  document.getElementById('cfgDeepDip').value = cfg.deep_dip_line ?? 22.15;
+  document.getElementById('cfgBoxAvwap').value = cfg.box_avwap ?? 24.46;
+  document.getElementById('cfgTrapVwap').value = cfg.trap_vwap ?? 25.12;
+  document.getElementById('cfgPeers').value = (cfg.peer_codes || []).join(',');
+}
+
+async function fetchRadarState() {
+  try {
+    let url = '/api/radar/state?mode=' + RadarUI.mode;
+    if (RadarUI.mode === 'replay') {
+      const dt = document.getElementById('rdDateSelect').value || '20261211';
+      const tm = document.getElementById('rdClockInput').value || '14:57:00';
+      url += `&date=${encodeURIComponent(dt)}&time=${encodeURIComponent(tm)}`;
+    }
+    const resp = await fetch(url);
+    const st = await resp.json();
+    if (!st.ok) {
+      document.getElementById('rdStatusBadge').textContent = '⚠️ ' + (st.err || '获取失败');
+      return;
+    }
+    renderRadarState(st);
+  } catch (e) {
+    document.getElementById('rdStatusBadge').textContent = '⚠️ 连接断开: ' + e.message;
+  }
+}
+
+function renderRadarState(st) {
+  syncConfigInputs(st.config);
+  if (st.replay_dates && st.replay_dates.length > 0) {
+    const sel = document.getElementById('rdDateSelect');
+    const cur = sel.value;
+    if (sel.options.length !== st.replay_dates.length) {
+      sel.innerHTML = st.replay_dates.map((d) => `<option value="${d}">${d}</option>`).join('');
+      if (st.replay_dates.includes(cur)) sel.value = cur;
+    }
+  }
+
+  const modeBadge = st.mode === 'live'
+    ? (st.tdx_online ? `🟢 通达信在线 [${st.tdx_stock || '列表'}]` : '🟡 仅五档在线(通达信未开)')
+    : `⏪ 历史演练 ${st.replay_date} @ ${st.clock_time}`;
+  document.getElementById('rdStatusBadge').textContent = `${modeBadge} | 总耗时 ${st.elapsed_ms}ms`;
+  document.getElementById('rdSectorMood').textContent = st.sector ? st.sector.mood : '--';
+
+  // 1. Watchlist table
+  const wl = st.watchlist || [];
+  document.getElementById('rdWatchBody').innerHTML = wl.map((q) => {
+    const pCol = q.pct > 0 ? 'c-red' : q.pct < 0 ? 'c-green' : 'c-white';
+    const cls = q.is_focus ? 'is-focus' : (q.is_peer ? 'is-peer' : '');
+    const badge = q.is_focus ? '<span class="badge-mini bg-focus">主盯</span>'
+      : (q.is_peer ? '<span class="badge-mini bg-peer">联动</span>' : '');
+    let tagCol = 'c-gray';
+    if (q.seal_type === 'UP' || q.delta_30s_pct >= 1.5) tagCol = 'c-red';
+    else if (q.seal_type === 'DOWN') tagCol = q.seal_chg_15s_pct <= -20 ? 'c-yellow' : 'c-green';
+    else if (q.delta_30s_pct <= -1.5) tagCol = 'c-green';
+    return `<tr class="${cls}" data-key="${q.key}" data-code="${q.code}" data-name="${q.name}">` +
+      `<td><b class="c-white">${q.name}</b>${badge}<div class="c-gray" style="font-size:10px">${q.code}</div></td>` +
+      `<td class="${pCol}" style="font-weight:700">${q.price ? q.price.toFixed(2) : '--'}</td>` +
+      `<td class="${pCol}" style="font-weight:700">${q.pct >= 0 ? '+' : ''}${q.pct.toFixed(2)}%</td>` +
+      `<td class="c-yellow">${q.vwap ? q.vwap.toFixed(2) : '--'}</td>` +
+      `<td>${q.amt_yi.toFixed(2)}亿</td>` +
+      `<td style="font-size:10.5px"><span class="c-red">${Math.round(q.bid5_total_wan)}</span> / <span class="c-green">${Math.round(q.ask5_total_wan)}</span></td>` +
+      `<td class="${tagCol}" style="font-weight:600;font-size:11px">${q.tag || '--'}</td>` +
+      `</tr>`;
+  }).join('');
+
+  // 2. Focus L2 Microstructure
+  const f = st.focus || {};
+  const fCol = f.pct > 0 ? 'c-red' : f.pct < 0 ? 'c-green' : 'c-white';
+  document.getElementById('rdFocusName').textContent = f.stock || '--';
+  document.getElementById('rdFocusCode').textContent = f.code || '';
+  const fpEl = document.getElementById('rdFocusPrice');
+  fpEl.textContent = f.price ? f.price.toFixed(2) : '--';
+  fpEl.className = fCol;
+  const fpctEl = document.getElementById('rdFocusPct');
+  fpctEl.textContent = f.price ? `${f.pct >= 0 ? '+' : ''}${f.pct.toFixed(2)}%` : '--';
+  fpctEl.className = fCol;
+  document.getElementById('rdGearBadge').textContent = f.gear_label || '--';
+  document.getElementById('rdFocusVwap').textContent = f.vwap ? f.vwap.toFixed(2) : '--';
+  document.getElementById('rdFocusHigh').textContent = f.high ? f.high.toFixed(2) : '--';
+  document.getElementById('rdFocusLow').textContent = f.low ? f.low.toFixed(2) : '--';
+  document.getElementById('rdClockLabel').textContent = st.clock_time || '--';
+  document.getElementById('rdScanInfo').textContent = st.mode === 'live'
+    ? `内存扫描 ${f.agent_scan_ms || 0}ms (${f.tick_cache_hit ? '指针命中' : '全扫'})`
+    : `归档精确还原`;
+
+  // Key level ruler
+  const cfg = st.config || {};
+  const pre = f.pre_close || 23.82;
+  const lvls = [
+    { lbl: '-7%大长腿', px: cfg.deep_dip_line || (pre * 0.93) },
+    { lbl: '-5%冰线', px: cfg.ice_line || (pre * 0.95) },
+    { lbl: '建仓均/-3%', px: cfg.cost_vwap || (pre * 0.97) },
+    { lbl: '6日AVWAP', px: cfg.box_avwap || (pre * 1.027) },
+    { lbl: '套牢解放线', px: cfg.trap_vwap || (pre * 1.055) },
+  ];
+  document.getElementById('rdRuler').innerHTML = lvls.map((L) => {
+    const dist = f.price > 0 && L.px > 0 ? ((f.price / L.px - 1) * 100) : 0;
+    const near = Math.abs(dist) <= 1.0 ? 'near' : '';
+    const dCol = dist >= 0 ? 'c-red' : 'c-green';
+    return `<div class="rd-lvl ${near}">` +
+      `<div class="c-gray">${L.lbl}</div>` +
+      `<div class="c-yellow" style="font-weight:700">${L.px.toFixed(2)}</div>` +
+      `<div class="${dCol}">${dist >= 0 ? '+' : ''}${dist.toFixed(1)}%</div></div>`;
+  }).join('');
+
+  const n60 = f.net_60s_big_wan || 0;
+  const b60El = document.getElementById('rdBig60sVal');
+  b60El.textContent = `${n60 >= 0 ? '+' : ''}${Math.round(n60)} 万`;
+  b60El.className = n60 > 0 ? 'c-red' : n60 < 0 ? 'c-green' : 'c-white';
+  document.getElementById('rdBig15s').textContent = `15s: ${(f.net_15s_big_wan || 0) >= 0 ? '+' : ''}${Math.round(f.net_15s_big_wan || 0)}万`;
+  document.getElementById('rdBig60sSub').innerHTML =
+    `主买 <b class="c-red">${Math.round(f.buy_60s_big_wan || 0)}万</b> / 主卖 <b class="c-green">${Math.round(f.sell_60s_big_wan || 0)}万</b>`;
+
+  const rat = f.sell_to_buy_ratio_60s || 0;
+  const ratEl = document.getElementById('rdRatioVal');
+  ratEl.textContent = rat > 0 ? `${rat.toFixed(2)} ×` : '--';
+  ratEl.className = rat >= 1.55 ? 'c-green' : rat > 0 && rat <= 0.85 ? 'c-red' : 'c-yellow';
+  document.getElementById('rdRatioTag').textContent = rat >= 1.55 ? '⚠️大卖小买派发' : (rat > 0 && rat <= 0.85 ? '🔥大买吃货' : '均衡');
+  document.getElementById('rdActive60sSub').textContent = `60s全单主动净额: ${(f.active_net_60s_wan || 0) >= 0 ? '+' : ''}${Math.round(f.active_net_60s_wan || 0)}万`;
+
+  document.getElementById('rdFastCancelVal').textContent = `${(f.fast_cancel_60s_pct || 0).toFixed(1)} %`;
+  document.getElementById('rdCancel30sSub').textContent = `30s买撤 ${Math.round(f.bid_cancel_30s_wan || 0)}万 / 卖撤 ${Math.round(f.ask_cancel_30s_wan || 0)}万`;
+  document.getElementById('rdBufCounts').textContent = `成交 ${(f.total_ticks || 0).toLocaleString()} | 委托 ${(f.total_orders || 0).toLocaleString()}`;
+  document.getElementById('rdDistSub').textContent = `距冰线 ${f.dist_to_ice_pct >= 0 ? '+' : ''}${(f.dist_to_ice_pct || 0).toFixed(2)}% | 距AVWAP ${f.dist_to_avwap_pct >= 0 ? '+' : ''}${(f.dist_to_avwap_pct || 0).toFixed(2)}%`;
+
+  // Sweeps + Large Cancels list
+  const sweeps = f.recent_sweeps || [];
+  const cancels = f.recent_cancels || [];
+  document.getElementById('rdSweepCnt').textContent = `大单 ${sweeps.length} 笔 | 大撤 ${cancels.length} 笔`;
+  let swHTML = sweeps.map((s) => {
+    const isB = s.side === 'B';
+    const col = isB ? 'c-red' : 'c-green';
+    const tag = isB ? '主动买扫' : '主动核砸';
+    return `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #18181f;">` +
+      `<span><span class="c-gray">${s.time}</span> <b class="${col}">[${tag}]</b> ${s.price_from.toFixed(2)}→${s.price_to.toFixed(2)} <span class="c-gray">(${s.fills}笔)</span></span>` +
+      `<span class="${col}" style="font-weight:700">${s.hands}手 (${Math.round(s.amt_wan)}万)</span></div>`;
+  }).join('');
+  if (cancels.length > 0) {
+    swHTML += cancels.slice(0, 5).map((c) => {
+      return `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #18181f;color:#a1a1aa;">` +
+        `<span><span class="c-gray">${c.time}</span> <b class="c-purple">[${c.side === 'B' ? '买撤BC' : '卖撤SC'}]</b> 价${c.price.toFixed(2)} ${c.cancel_sec > 0 ? `(${c.cancel_sec}s撤)` : ''}</span>` +
+        `<span class="c-yellow">${c.hands}手 (${Math.round(c.amt_wan)}万)</span></div>`;
+    }).join('');
+  }
+  document.getElementById('rdSweepList').innerHTML = swHTML || '<div class="c-gray" style="padding:10px 0;">近60秒暂无 >=100万 主力单笔扫砸单</div>';
+
+  // 3. Signals Feed (use full-day backtest list if user ran backtest in replay mode, else st.signals)
+  const sigs = (RadarUI.mode === 'replay' && RadarUI.backtestSigs) ? RadarUI.backtestSigs : (st.signals || []);
+  document.getElementById('rdSigCount').textContent = `${sigs.length} 条`;
+  if (sigs.length > 0) {
+    // Alert on newest unseen signal during live mode or active replay playback
+    const newest = sigs[0];
+    if (!RadarUI.seenSigIds.has(newest.id)) {
+      const firstInit = RadarUI.seenSigIds.size === 0;
+      sigs.forEach((s) => RadarUI.seenSigIds.add(s.id));
+      if (!firstInit && (RadarUI.mode === 'live' || RadarUI.replayTimer)) {
+        speakSignal(newest);
+      }
+    }
+  }
+  renderSignalCards(sigs);
+}
+
+function renderSignalCards(sigs) {
+  document.getElementById('rdSigFeed').innerHTML = sigs.map((s) => {
+    const pCol = s.pct >= 0 ? 'c-red' : 'c-green';
+    return `<div class="rd-sig-card ${s.level}" data-time="${s.time}">` +
+      `<div style="display:flex;justify-content:space-between;font-size:11.5px;">` +
+      `<span><b class="c-yellow">${s.time}</b> <b class="c-white">${s.stock}</b></span>` +
+      `<span class="${pCol}" style="font-weight:700">${s.price.toFixed(2)} (${s.pct >= 0 ? '+' : ''}${s.pct.toFixed(2)}%)</span></div>` +
+      `<div style="font-weight:700;color:#fff;margin-top:3px;font-size:12.5px;">${s.title}</div>` +
+      `<div class="rd-action-pill">👉 ${s.action}</div>` +
+      `<div style="font-size:11px;color:#a1a1aa;margin-top:4px;line-height:1.35;">${s.reason}</div>` +
+      `</div>`;
+  }).join('') || '<div class="c-gray" style="padding:14px;">暂无触发信号，系统持续扫描盘口异动中...</div>';
+}
+
+function startRadarLoop() {
+  stopRadarLoop();
+  fetchRadarState();
+  if (RadarUI.mode === 'live') {
+    RadarUI.timer = setInterval(fetchRadarState, 1000);
+  }
+}
+
+function stopRadarLoop() {
+  if (RadarUI.timer) { clearInterval(RadarUI.timer); RadarUI.timer = null; }
+  if (RadarUI.replayTimer) { clearInterval(RadarUI.replayTimer); RadarUI.replayTimer = null; document.getElementById('btnRdPlay').textContent = '▶ 演练播放 (5×)'; }
+}
+
+document.getElementById('rdModeGroup').addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-btn');
+  if (!btn) return;
+  RadarUI.mode = btn.dataset.rmode;
+  RadarUI.backtestSigs = null;
+  document.querySelectorAll('#rdModeGroup .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  document.getElementById('rdReplayCtrls').style.display = RadarUI.mode === 'replay' ? 'inline-flex' : 'none';
+  startRadarLoop();
+});
+
+document.getElementById('btnRdJump').addEventListener('click', () => {
+  RadarUI.backtestSigs = null;
+  fetchRadarState();
+});
+
+document.getElementById('btnRdPlay').addEventListener('click', () => {
+  if (RadarUI.replayTimer) {
+    clearInterval(RadarUI.replayTimer);
+    RadarUI.replayTimer = null;
+    document.getElementById('btnRdPlay').textContent = '▶ 演练播放 (5×)';
+    return;
+  }
+  RadarUI.backtestSigs = null;
+  document.getElementById('btnRdPlay').textContent = '⏸ 暂停演练';
+  RadarUI.replayTimer = setInterval(() => {
+    const inp = document.getElementById('rdClockInput');
+    const p = (inp.value || '09:30:00').split(':').map((x) => parseInt(x, 10) || 0);
+    let sec = p[0] * 3600 + p[1] * 60 + (p[2] || 0) + 5;
+    if (sec > 11 * 3600 + 30 * 60 && sec < 13 * 3600) sec = 13 * 3600;
+    if (sec >= 15 * 3600) {
+      sec = 15 * 3600;
+      clearInterval(RadarUI.replayTimer);
+      RadarUI.replayTimer = null;
+      document.getElementById('btnRdPlay').textContent = '▶ 演练播放 (5×)';
+    }
+    const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    inp.value = `${hh}:${mm}:${ss}`;
+    fetchRadarState();
+  }, 1000);
+});
+
+document.getElementById('btnRdBacktest').addEventListener('click', async () => {
+  const dt = document.getElementById('rdDateSelect').value || '20261211';
+  document.getElementById('rdStatusBadge').textContent = `🔍 正在扫描 ${dt} 全天四表逐笔信号...`;
+  const resp = await fetch(`/api/radar/backtest?date=${encodeURIComponent(dt)}`);
+  const d = await resp.json();
+  if (!d.ok) {
+    showToast('回测失败: ' + (d.err || ''));
+    return;
+  }
+  RadarUI.backtestSigs = (d.signals || []).slice().reverse();
+  document.getElementById('rdSigCount').textContent = `全天 ${RadarUI.backtestSigs.length} 条 (${d.elapsed_ms}ms)`;
+  renderSignalCards(RadarUI.backtestSigs);
+  showToast(`全天扫描完成：共捕捉 ${d.count} 条实战信号 (点任意信号立即回放该时刻盘口)`);
+});
+
+document.getElementById('rdSigFeed').addEventListener('click', (e) => {
+  const card = e.target.closest('.rd-sig-card');
+  if (!card || !card.dataset.time) return;
+  if (RadarUI.mode !== 'replay') {
+    document.querySelector('#rdModeGroup [data-rmode="replay"]').click();
+  }
+  document.getElementById('rdClockInput').value = card.dataset.time;
+  fetchRadarState();
+});
+
+document.getElementById('rdWatchBody').addEventListener('click', async (e) => {
+  const tr = e.target.closest('tr');
+  if (!tr) return;
+  const key = tr.dataset.key, code = tr.dataset.code, name = tr.dataset.name;
+  if (RadarUI.mode === 'live' && key) {
+    await fetch('/api/switch?key=' + encodeURIComponent(key));
+    showToast(`已切换通达信主图至 ${name} (${code})`);
+    setTimeout(fetchRadarState, 450);
+  }
+});
+
+document.getElementById('btnSaveRdCfg').addEventListener('click', async () => {
+  const payload = {
+    focus_code: document.getElementById('cfgFocusCode').value.trim(),
+    auto_track_tdx: document.getElementById('cfgAutoTrack').checked,
+    base_pos_layers: parseFloat(document.getElementById('cfgBasePos').value) || 1,
+    max_pos_layers: parseFloat(document.getElementById('cfgMaxPos').value) || 3,
+    cost_vwap: parseFloat(document.getElementById('cfgCostVwap').value) || 0,
+    ice_line: parseFloat(document.getElementById('cfgIceLine').value) || 0,
+    deep_dip_line: parseFloat(document.getElementById('cfgDeepDip').value) || 0,
+    box_avwap: parseFloat(document.getElementById('cfgBoxAvwap').value) || 0,
+    trap_vwap: parseFloat(document.getElementById('cfgTrapVwap').value) || 0,
+    peer_codes: document.getElementById('cfgPeers').value.split(',').map((s) => s.trim()).filter(Boolean),
+    big_order_wan: 100,
+    huge_sweep_wan: 500,
+  };
+  const resp = await fetch('/api/radar/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await resp.json();
+  if (d.ok) {
+    RadarUI.backtestSigs = null;
+    showToast('已保存威科夫锚点与仓位计划');
+    fetchRadarState();
+  }
+});
 
 initLoad();
 </script>

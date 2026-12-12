@@ -33,6 +33,10 @@ func usage() {
     --interval int  轮询间隔秒数（默认 60）
     --zxg           仅关注自选股
   tdx-cli trade <subcmd>                交易网关 (health|assets|orders|capacity|submit|cancel)
+  tdx-cli radar [flags]                 自选第一页五档共振雷达 + 主盯股毫秒级 L2 威科夫实时策略引擎
+    --watch         终端每秒实时盯盘输出
+    --backtest str  对云盘历史归档日(如 20261211)执行全天逐5秒实时信号回测
+    --stock str     指定主盯/回测股票名(默认 常山北明)
   tdx-cli l2 [代码或名称...] [flags]    从通达信读取完整 L2 逐笔委托/十档前50队列/单笔成交并归档云盘
     --zxg           一键批量归档【自选股第一页】全部股票与 ETF（自动剔除指数、跳过已归档、增量补表）
     --zxg-rows int  自选股第一页读取行数（默认 35）
@@ -364,6 +368,8 @@ func main() {
 		err = cmdBlk(c, os.Args[2:])
 	case "trade":
 		err = cmdTrade(c, os.Args[2:])
+	case "radar":
+		err = cmdRadar(c, os.Args[2:])
 	case "l2", "l2-orders":
 		err = cmdL2(c, os.Args[2:])
 	default:

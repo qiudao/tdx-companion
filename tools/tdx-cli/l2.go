@@ -1180,6 +1180,29 @@ func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
 func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	httpClient := &http.Client{Timeout: 300 * time.Second}
 	mux := http.NewServeMux()
+	registerRadarRoutes(mux, c)
+	mux.HandleFunc("/api/switch", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		key := strings.TrimSpace(r.URL.Query().Get("key"))
+		if key == "" {
+			code := strings.TrimSpace(r.URL.Query().Get("code"))
+			_, nameToKey := c.LoadSymbols()
+			if spec, err := resolveArgToSpec(code, nameToKey); err == nil {
+				key = spec.Key
+			}
+		}
+		if len(key) != 7 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": "invalid key"})
+			return
+		}
+		if err := c.Switch(key); err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "key": key})
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(l2ViewerHTML)
