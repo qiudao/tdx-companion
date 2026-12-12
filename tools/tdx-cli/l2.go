@@ -116,7 +116,7 @@ func cmdL2(c *Client, args []string) error {
 		q.Set("end", strings.TrimSpace(*end))
 	}
 
-	httpClient := &http.Client{Timeout: 120 * time.Second}
+	httpClient := &http.Client{Timeout: 300 * time.Second}
 
 	if *archive && strings.TrimSpace(*outPath) == "" {
 		// Determine stock name first
@@ -379,7 +379,7 @@ func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
 }
 
 func serveL2Viewer(c *Client, port int, openBrowser bool) error {
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := &http.Client{Timeout: 300 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -115,9 +115,9 @@ type L2OrderSummary struct {
 
 func isValidL2Flag(b0, b1 byte) bool {
 	switch {
-	case (b0 == '2' || b0 == '1' || b0 == 'U' || b0 == '3' || b0 == '4' || b0 == '5') && (b1 == 'B' || b1 == 'S'):
+	case (b0 == '0' || b0 == '2' || b0 == '1' || b0 == 'U' || b0 == '3' || b0 == '4' || b0 == '5' || b0 == 'A') && (b1 == 'B' || b1 == 'S'):
 		return true
-	case (b0 == 'B' || b0 == 'S') && b1 == 'C':
+	case (b0 == 'B' || b0 == 'S' || b0 == 'D') && b1 == 'C':
 		return true
 	default:
 		return false
@@ -133,7 +133,7 @@ func isValidL2Rec(b []byte) bool {
 		return false
 	}
 	p := binary.LittleEndian.Uint32(b[0:4])
-	if b0 == '2' || b1 == 'C' {
+	if b0 == '2' || b0 == '0' || b1 == 'C' {
 		if p == 0 || p > 50000000 {
 			return false
 		}
