@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.5.0"
+const agentVersion = "2.6.0"
 
 var startTime = time.Now()
 
@@ -64,9 +64,16 @@ func findTdxWindow() (uintptr, string) {
 		if n > 0 {
 			title = syscall.UTF16ToString(titleBuf[:n])
 		}
-		// Exact match on Tongdaxin main window class (immune to browser tabs containing "通达信")
+		// Exact match on official Tongdaxin terminal (excluding broker TdxW clients like 国盛 when co-hosted on trading VM)
 		if cls == "TdxW_MainFrame_Class" {
-			return hwnd, title
+			if strings.Contains(title, "通达信金融终端") {
+				return hwnd, title
+			}
+			if fallbackHwnd == 0 && !strings.Contains(title, "国盛") && !strings.Contains(title, "网上交易") {
+				fallbackHwnd = hwnd
+				fallbackTitle = title
+			}
+			continue
 		}
 		if fallbackHwnd == 0 && strings.Contains(title, "通达信金融终端") {
 			fallbackHwnd = hwnd
@@ -243,6 +250,8 @@ func main() {
 	mux.HandleFunc("/data/l2-book", handleL2Book)
 	mux.HandleFunc("/data/l2-ticks", handleL2Ticks)
 	mux.HandleFunc("/data/l2-live", handleL2Live)
+	mux.HandleFunc("/pad/l2-matrix", handlePadL2Matrix)
+	mux.HandleFunc("/data/l2-matrix", handleDataL2Matrix)
 
 	_ = http.ListenAndServe("0.0.0.0:19876", mux)
 }
