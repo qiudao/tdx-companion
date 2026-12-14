@@ -422,7 +422,7 @@ func scanTdxL2OrdersFiltered(hwnd uintptr, minP10k, maxP10k uint32, excludeSeqs 
 			for start >= 20 {
 				prev := buf[start-20 : start]
 				curT := binary.LittleEndian.Uint16(buf[start+18 : start+20])
-				if inBand(prev) {
+				if isValidL2Rec(prev) {
 					prevT := binary.LittleEndian.Uint16(prev[18:20])
 					if prevT > curT+5 {
 						break
@@ -434,7 +434,7 @@ func scanTdxL2OrdersFiltered(hwnd uintptr, minP10k, maxP10k uint32, excludeSeqs 
 				bridged := false
 				for gap := 1; gap <= 30 && start >= (gap+2)*20; gap++ {
 					candOff := start - (gap+1)*20
-					if inBand(buf[candOff:candOff+20]) && inBand(buf[candOff-20:candOff]) {
+					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff-20:candOff]) {
 						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
 						if candT <= curT+5 {
 							start = candOff
@@ -452,7 +452,7 @@ func scanTdxL2OrdersFiltered(hwnd uintptr, minP10k, maxP10k uint32, excludeSeqs 
 			for end+20 <= len(buf) {
 				cur := buf[end : end+20]
 				prevT := binary.LittleEndian.Uint16(buf[end-2 : end])
-				if inBand(cur) {
+				if isValidL2Rec(cur) {
 					curT := binary.LittleEndian.Uint16(cur[18:20])
 					if curT+5 < prevT {
 						break
@@ -464,7 +464,7 @@ func scanTdxL2OrdersFiltered(hwnd uintptr, minP10k, maxP10k uint32, excludeSeqs 
 				bridged := false
 				for gap := 1; gap <= 30 && end+(gap+2)*20 <= len(buf); gap++ {
 					candOff := end + gap*20
-					if inBand(buf[candOff:candOff+20]) && inBand(buf[candOff+20:candOff+40]) {
+					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff+20:candOff+40]) {
 						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
 						if candT+5 >= prevT {
 							end = candOff + 20

@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.6.4"
+const agentVersion = "2.6.5"
 
 var startTime = time.Now()
 
