@@ -5,6 +5,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -286,5 +289,96 @@ func handleDebugTdxView(w http.ResponseWriter, r *http.Request) {
 		"has_menu":      hMenu != 0,
 		"checked_menus": checked,
 		"children":      children,
+	})
+}
+
+// dismissTdxModalPopups closes unexpected top-level #32770 modal dialogs belonging to TdxW.exe
+// (e.g. disconnect alerts, ad popups, or daily notice dialogs) that could block UI automation.
+func dismissTdxModalPopups(mainHwnd uintptr) int {
+	if mainHwnd == 0 {
+		return 0
+	}
+	var mainPid uint32
+	procGetWindowThreadProcID.Call(mainHwnd, uintptr(unsafe.Pointer(&mainPid)))
+	if mainPid == 0 {
+		return 0
+	}
+	closed := 0
+	var hw uintptr
+	for {
+		hw, _, _ = procFindWindowExW.Call(0, hw, 0, 0)
+		if hw == 0 {
+			break
+		}
+		if hw == mainHwnd {
+			continue
+		}
+		vis, _, _ := procIsWindowVisible.Call(hw)
+		if vis == 0 {
+			continue
+		}
+		var pid uint32
+		procGetWindowThreadProcID.Call(hw, uintptr(unsafe.Pointer(&pid)))
+		if pid != mainPid {
+			continue
+		}
+		if getWinClass(hw) == "#32770" {
+			var r winRect
+			procGetWindowRect.Call(hw, uintptr(unsafe.Pointer(&r)))
+			// Only close floating dialog boxes (not full-width embedded bars)
+			if r.Right-r.Left > 80 && r.Right-r.Left < 1100 && r.Bottom-r.Top > 60 && r.Bottom-r.Top < 750 {
+				procPostMessageW.Call(hw, 0x0010, 0, 0) // WM_CLOSE
+				closed++
+			}
+		}
+	}
+	return closed
+}
+
+func handleRecoverTdx(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	relaunch := r.URL.Query().Get("relaunch") != "0"
+	hwnd, title := findTdxWindow()
+	launched := false
+
+	if hwnd == 0 && relaunch {
+		tdxExe := filepath.Join(filepath.Dir(tdxRoot), "TdxW.exe")
+		if _, err := os.Stat(tdxExe); err == nil {
+			cmd := exec.Command(tdxExe)
+			cmd.Dir = filepath.Dir(tdxExe)
+			if err := cmd.Start(); err == nil {
+				launched = true
+				deadline := time.Now().Add(25 * time.Second)
+				for time.Now().Before(deadline) {
+					time.Sleep(1 * time.Second)
+					hwnd, title = findTdxWindow()
+					if hwnd != 0 {
+						time.Sleep(2500 * time.Millisecond)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	popupsClosed := 0
+	chartType := ""
+	if hwnd != 0 {
+		popupsClosed = dismissTdxModalPopups(hwnd)
+		if popupsClosed > 0 {
+			time.Sleep(350 * time.Millisecond)
+		}
+		chartType = ensureTdxMinChartView(hwnd)
+		_, title = findTdxWindow()
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":            hwnd != 0,
+		"tdx_online":    hwnd != 0,
+		"launched":      launched,
+		"popups_closed": popupsClosed,
+		"title":         title,
+		"stock":         extractStockName(title),
+		"chart_type":    chartType,
 	})
 }

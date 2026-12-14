@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.6.5"
+const agentVersion = "2.6.6"
 
 var startTime = time.Now()
 
@@ -251,6 +251,7 @@ func main() {
 	// Control & file primitives
 	mux.HandleFunc("/health", handleHealth)
 	mux.HandleFunc("/status", handleStatus)
+	mux.HandleFunc("/recover-tdx", handleRecoverTdx)
 	mux.HandleFunc("/debug/tdx-view", handleDebugTdxView)
 	mux.HandleFunc("/switch", handleSwitch)
 	mux.HandleFunc("/file", handleFile)
