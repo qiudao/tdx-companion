@@ -705,11 +705,13 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			if stK, errK := os.Stat(ticksFull); errK == nil && stK.Size() > 512 {
 				hasTicks = true
 			}
+			isETF := t.Kind == "ETF" || (len(t.Key) == 7 && isETFCode(t.Key[:1], t.Key[1:]))
+			wantBook := withBook && !isETF
 			wantTicks := shouldArchiveTicks(ticksMode, t.Key)
 			tags := ""
 			if hasBook {
 				tags += " +十档队列"
-			} else if withBook {
+			} else if wantBook {
 				tags += " [待补队列]"
 			}
 			if hasTicks {
@@ -717,15 +719,19 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			} else if wantTicks {
 				tags += " [待补逐笔成交]"
 			}
-			if st, err := os.Stat(full); err == nil && st.Size() > 20*1024 && !force && (!withBook || hasBook) && (!wantTicks || hasTicks) {
-				existCnt++
-				fmt.Printf("  [%02d/%02d] ✅ 已归档 %-6s %-10s [%s] -> %s (%.2f MB%s)\n",
-					i+1, len(targets), t.Code, t.Name, t.Kind, fname, float64(st.Size())/(1024*1024), tags)
-			} else {
-				pendCnt++
-				fmt.Printf("  [%02d/%02d] ⏳ 待拉取 %-6s %-10s [%s] -> %s%s\n",
-					i+1, len(targets), t.Code, t.Name, t.Kind, fname, tags)
+			if st, err := os.Stat(full); err == nil && st.Size() > 20*1024 && !force && (!wantBook || hasBook) && (!wantTicks || hasTicks) {
+				firstT, lastT, rowCnt, spanOK := inspectGzipL2TimeSpan(full)
+				fullMorning := !spanOK || firstT <= "09:35:00" || rowCnt >= 1400000
+				if fullMorning && (!spanOK || lastT >= "14:57:00") {
+					existCnt++
+					fmt.Printf("  [%02d/%02d] ✅ 已归档 %-6s %-10s [%s] -> %s (%.2f MB%s)\n",
+						i+1, len(targets), t.Code, t.Name, t.Kind, fname, float64(st.Size())/(1024*1024), tags)
+					continue
+				}
 			}
+			pendCnt++
+			fmt.Printf("  [%02d/%02d] ⏳ 待拉取 %-6s %-10s [%s] -> %s%s\n",
+				i+1, len(targets), t.Code, t.Name, t.Kind, fname, tags)
 		}
 		fmt.Printf("[预览汇总] 已完整归档=%d 只 | 待拉取/补齐=%d 只\n", existCnt, pendCnt)
 		return nil
@@ -745,6 +751,8 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		tradesPath := filepath.Join(cacheDir, tradesFname)
 		bookPath := filepath.Join(cacheDir, fmt.Sprintf("%s_%s_book.csv.gz", dateStr, safe))
 		ticksPath := filepath.Join(cacheDir, fmt.Sprintf("%s_%s_ticks.csv.gz", dateStr, safe))
+		isETF := t.Kind == "ETF" || (len(t.Key) == 7 && isETFCode(t.Key[:1], t.Key[1:]))
+		wantBook := withBook && !isETF
 		wantTicks := shouldArchiveTicks(ticksMode, t.Key)
 
 		ensureTrades := func() string {
@@ -761,7 +769,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 
 		var limDn, limUp float64
 		ensureBook := func() string {
-			if !withBook {
+			if !wantBook {
 				return ""
 			}
 			if !force {
@@ -789,9 +797,9 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			}
 			if !alreadySwitched {
 				stCur, _ := c.Status()
-				if stCur == nil || strings.TrimSpace(stCur.Stock) != t.Name {
+				if stCur == nil || strings.TrimSpace(stCur.Stock) != t.Name || stCur.ChartType != "min" {
 					prevTickSeq = peekL2TickFirstBuySeq(c)
-					if err := c.Switch(t.Key); err == nil {
+					if err := c.SwitchMin(t.Key); err == nil {
 						time.Sleep(700 * time.Millisecond)
 					}
 				}
@@ -811,13 +819,14 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 
 		if !force {
 			if st, err := os.Stat(outPath); err == nil && st.Size() > 20*1024 {
-				firstT, lastT, _, spanOK := inspectGzipL2TimeSpan(outPath)
+				firstT, lastT, rowCnt, spanOK := inspectGzipL2TimeSpan(outPath)
 				now := time.Now()
 				isLunchWindow := dateStr == now.Format("20060102") && (now.Hour() < 13 || (now.Hour() == 13 && now.Minute() < 5))
-				if !spanOK || lastT >= "14:57:00" || (isLunchWindow && lastT >= "11:29:00") {
+				fullMorning := !spanOK || firstT <= "09:35:00" || rowCnt >= 1400000
+				if fullMorning && (!spanOK || lastT >= "14:57:00" || (isLunchWindow && lastT >= "11:29:00")) {
 					prevTickSeq := peekL2TickFirstBuySeq(c)
 					stBefore, _ := c.Status()
-					alreadyOn := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name
+					alreadyOn := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name && stBefore.ChartType == "min"
 					trNote := ensureTrades()
 					bkNote := ensureBook()
 					tkNote := ensureTicks(alreadyOn, func() uint32 {
@@ -831,14 +840,14 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 						i+1, len(targets), t.Code, t.Name, fname, firstT, lastT, float64(st.Size())/(1024*1024), trNote, bkNote, tkNote)
 					continue
 				}
-				fmt.Printf("[%02d/%02d] 🔄 检测到盘中快照 %s %-10s (%s~%s)，拉取收盘全量并按需拼接...\n",
-					i+1, len(targets), t.Code, t.Name, firstT, lastT)
+				fmt.Printf("[%02d/%02d] 🔄 检测到盘中/残缺快照 %s %-10s (%s~%s, %d笔)，拉取全量并按需拼接...\n",
+					i+1, len(targets), t.Code, t.Name, firstT, lastT, rowCnt)
 			}
 		}
 
 		tItem := time.Now()
 		stBefore, _ := c.Status()
-		alreadyOnTarget := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name
+		alreadyOnTarget := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name && stBefore.ChartType == "min"
 		prevSig := peekL2Signature(c, false)
 		prevTickSeq := uint32(0)
 		if !alreadyOnTarget {
@@ -846,7 +855,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		}
 
 		if !alreadyOnTarget {
-			if err := c.Switch(t.Key); err != nil {
+			if err := c.SwitchMin(t.Key); err != nil {
 				failCnt++
 				fmt.Printf("[%02d/%02d] ❌ 切股失败 %s %s: %v\n", i+1, len(targets), t.Code, t.Name, err)
 				continue

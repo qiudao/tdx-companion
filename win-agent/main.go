@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.6.0"
+const agentVersion = "2.6.1"
 
 var startTime = time.Now()
 
@@ -140,13 +140,22 @@ func handleSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hwnd, _ := findTdxWindow()
+	hwnd, title := findTdxWindow()
 	if hwnd == 0 {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": "TdxW window not found"})
 		return
 	}
+	ensureMin := r.URL.Query().Get("ensure_min") == "1"
 	ret, _, _ := procPostMessageW.Call(hwnd, uwmStock, uintptr(wParam), 0)
+	if ensureMin {
+		ct := detectTdxChartType(hwnd, title)
+		if ct != "min" {
+			time.Sleep(180 * time.Millisecond)
+			ensureTdxMinChartView(hwnd)
+			ret, _, _ = procPostMessageW.Call(hwnd, uwmStock, uintptr(wParam), 0)
+		}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": ret != 0, "wparam": wParam})
 }
 

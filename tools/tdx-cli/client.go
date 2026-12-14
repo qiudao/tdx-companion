@@ -34,9 +34,10 @@ type HealthResp struct {
 }
 
 type StatusResp struct {
-	OK    bool   `json:"ok"`
-	Title string `json:"title"`
-	Stock string `json:"stock"`
+	OK        bool   `json:"ok"`
+	Title     string `json:"title"`
+	Stock     string `json:"stock"`
+	ChartType string `json:"chart_type"`
 }
 
 type Bar struct {
@@ -157,6 +158,22 @@ func (c *Client) Status() (*StatusResp, error) {
 
 func (c *Client) Switch(key string) error {
 	raw, err := c.getBytes("/switch?key=" + url.QueryEscape(key))
+	if err != nil {
+		return err
+	}
+	var res struct {
+		OK  bool   `json:"ok"`
+		Err string `json:"err"`
+	}
+	_ = json.Unmarshal(raw, &res)
+	if !res.OK {
+		return fmt.Errorf("switch failed: %s", res.Err)
+	}
+	return nil
+}
+
+func (c *Client) SwitchMin(key string) error {
+	raw, err := c.getBytes("/switch?ensure_min=1&key=" + url.QueryEscape(key))
 	if err != nil {
 		return err
 	}

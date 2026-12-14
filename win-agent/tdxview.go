@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -173,8 +174,96 @@ func detectTdxChartType(hwnd uintptr, title string) string {
 		if hasMinCtrl && !hasKlineCtrl {
 			return "min"
 		}
+		if !hasKlineCtrl && !hasMinCtrl {
+			return "super_min"
+		}
 	}
 	return "kline"
+}
+
+func isETFTdxKey(key string) bool {
+	if len(key) != 7 {
+		return false
+	}
+	code := key[1:]
+	switch key[0] {
+	case '1':
+		return strings.HasPrefix(code, "51") || strings.HasPrefix(code, "56") || strings.HasPrefix(code, "58") || strings.HasPrefix(code, "50")
+	case '0':
+		return strings.HasPrefix(code, "159") || strings.HasPrefix(code, "16")
+	}
+	return false
+}
+
+func tapTdxKey(vk uintptr) {
+	procKeybdEventL2.Call(vk, 0, 0, 0)
+	time.Sleep(18 * time.Millisecond)
+	procKeybdEventL2.Call(vk, 0, 0x0002, 0)
+}
+
+// ensureTdxMinChartView guarantees Tongdaxin is inside a stock's normal intraday (分时图, "min") view
+// rather than [行情报价-自选股] ("quote"), K-line ("kline"), or 超盘回放 ("super_min").
+func ensureTdxMinChartView(hwnd uintptr) string {
+	if hwnd == 0 {
+		return ""
+	}
+	_, title := findTdxWindow()
+	ct := detectTdxChartType(hwnd, title)
+	if ct == "min" {
+		return ct
+	}
+	procSetForegroundWindowL2.Call(hwnd)
+	time.Sleep(80 * time.Millisecond)
+
+	for try := 0; try < 3; try++ {
+		_, title = findTdxWindow()
+		ct = detectTdxChartType(hwnd, title)
+		if ct == "min" {
+			return ct
+		}
+		switch ct {
+		case "quote", "other":
+			// Pressing Enter on Watchlist/Quote grid opens [分析图表-...]
+			tapTdxKey(0x0D) // VK_RETURN
+			time.Sleep(420 * time.Millisecond)
+		case "f10":
+			tapTdxKey(0x1B) // VK_ESCAPE exits F10 back to chart
+			time.Sleep(350 * time.Millisecond)
+		case "super_min":
+			// Inside 超盘回放: toggle 超盘 button off on top-right toolbar ctrl_id 218
+			toggled := false
+			for _, c := range collectVisibleChildren(hwnd, 90) {
+				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 220 && c.W <= 650 {
+					clickScreenPoint(c.X+int32(float64(c.W)*0.25), c.Y+c.H/2)
+					toggled = true
+					time.Sleep(420 * time.Millisecond)
+					break
+				}
+			}
+			if !toggled {
+				tapTdxKey(0x74) // VK_F5 fallback
+				time.Sleep(420 * time.Millisecond)
+			}
+		case "kline":
+			// Click cell 0 ("分时") on chart's top-left toolbar ctrl_id 213, or press F5 fallback
+			clicked := false
+			for _, c := range collectVisibleChildren(hwnd, 90) {
+				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W >= 350 && c.W <= 1600 {
+					clickScreenPoint(c.X+18, c.Y+c.H/2)
+					clicked = true
+					time.Sleep(420 * time.Millisecond)
+					break
+				}
+			}
+			_, title2 := findTdxWindow()
+			if !clicked || detectTdxChartType(hwnd, title2) != "min" {
+				tapTdxKey(0x74) // VK_F5 toggles K-line <-> Intraday chart in Tongdaxin
+				time.Sleep(420 * time.Millisecond)
+			}
+		}
+	}
+	_, title = findTdxWindow()
+	return detectTdxChartType(hwnd, title)
 }
 
 func handleDebugTdxView(w http.ResponseWriter, r *http.Request) {

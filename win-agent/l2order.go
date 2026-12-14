@@ -36,11 +36,12 @@ type winRectL2 struct {
 	Left, Top, Right, Bottom int32
 }
 
-// clickTdxL2Tab clicks the "逐笔委托" tab on Tongdaxin's bottom 扩展 bar in case it is collapsed.
+// clickTdxL2Tab ensures normal intraday view ("min") and clicks the "逐笔委托" tab on Tongdaxin's bottom 扩展 bar.
 func clickTdxL2Tab(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
+	ensureTdxMinChartView(hwnd)
 	var rc winRectL2
 	ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
@@ -485,7 +486,11 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 					stalls = 0
 				}
 			} else {
-				break
+				stalls++
+				if stalls >= 2 {
+					break
+				}
+				time.Sleep(450 * time.Millisecond)
 			}
 		}
 	}

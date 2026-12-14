@@ -358,6 +358,9 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 	if existing := findCachedBookImg(mktPrefix, code, wantDate); existing != "" {
 		return existing, nil
 	}
+	if isETFTdxKey(key) {
+		return "", fmt.Errorf("ETF %s does not support 超盘回放 zst_cache", key)
+	}
 	if !autoLoad {
 		return "", fmt.Errorf("zst_cache img not found for %s%s (pass autoload=1 to download via 超盘回放)", mktPrefix, code)
 	}
@@ -371,43 +374,15 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 	}
 	procSetForegroundWindowL2.Call(hwnd)
 	time.Sleep(80 * time.Millisecond)
+	ensureTdxMinChartView(hwnd)
 	procPostMessageW.Call(hwnd, uwmStock, uintptr(wParamBase+codeNum), 0)
 	time.Sleep(550 * time.Millisecond)
-
-	ensureNormalMinView := func() {
-		for try := 0; try < 3; try++ {
-			_, curTitle := findTdxWindow()
-			if detectTdxChartType(hwnd, curTitle) == "min" {
-				return
-			}
-			for _, c := range collectVisibleChildren(hwnd, 90) {
-				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 213 && c.Y < 80 && c.W >= 400 && c.W <= 800 {
-					clickScreenPoint(c.X+18, c.Y+c.H/2) // "分时" cell 0
-					time.Sleep(450 * time.Millisecond)
-					break
-				}
-			}
-			_, curTitle = findTdxWindow()
-			if detectTdxChartType(hwnd, curTitle) == "min" {
-				return
-			}
-			// If inside 超盘回放 (where ctrl_id 215 is hidden), toggle 超盘 off
-			for _, c := range collectVisibleChildren(hwnd, 90) {
-				if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 250 && c.W <= 410 {
-					clickScreenPoint(c.X+int32(float64(c.W)*0.25), c.Y+c.H/2)
-					time.Sleep(450 * time.Millisecond)
-					break
-				}
-			}
-		}
-	}
-
-	ensureNormalMinView()
+	ensureTdxMinChartView(hwnd)
 
 	// Click "超盘" (cell 2 of 10 on top-right toolbar CFQS_SwitchEx ctrl_id 218)
 	clickedSuper := false
 	for _, c := range collectVisibleChildren(hwnd, 90) {
-		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 250 && c.W <= 410 {
+		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 218 && c.Y < 80 && c.W >= 220 && c.W <= 650 {
 			superX := c.X + int32(float64(c.W)*0.25)
 			superY := c.Y + c.H/2
 			clickScreenPoint(superX, superY)
@@ -447,7 +422,7 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 	}
 
 	time.Sleep(250 * time.Millisecond)
-	ensureNormalMinView()
+	ensureTdxMinChartView(hwnd)
 
 	if foundPath == "" {
 		return "", fmt.Errorf("timed out waiting for zst_cache/%s%s_*.img after clicking 超盘", mktPrefix, code)
