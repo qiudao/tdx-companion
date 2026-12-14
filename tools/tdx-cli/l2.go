@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"flag"
@@ -386,7 +387,9 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 		}
 
 		psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
-		cmd := exec.Command("/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
+		ctxPull, cancelPull := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancelPull()
+		cmd := exec.CommandContext(ctxPull, "/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return nil, err
