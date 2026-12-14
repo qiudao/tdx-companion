@@ -37,35 +37,53 @@ type winRectL2 struct {
 	Left, Top, Right, Bottom int32
 }
 
-// findTdxExtBar215 locates Tongdaxin's intraday 扩展 tab bar (CFQS_SwitchEx ctrl_id 215).
-func findTdxExtBar215(hwnd uintptr) (x, y, w, h int32, ok bool) {
+// findTdxL2BottomPane inspects ctrl_id=215 (chart sub-indicator bar) and ctrl_id=196 (bottom 扩展 bar).
+// When 逐笔委托 is collapsed: c215.Y ≈ 785, c196.Y ≈ 802 (gap ≈ 17px).
+// When 逐笔委托 is expanded:  c215.Y ≈ 562, c196.Y ≈ 802 (gap ≈ 240px, L2 table occupies y=580..802).
+func findTdxL2BottomPane(hwnd uintptr) (c215, c196 childWinInfo, has215, has196, expanded bool) {
 	for _, c := range collectVisibleChildren(hwnd, 90) {
-		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 215 && c.W >= 300 {
-			return c.X, c.Y, c.W, c.H, true
+		if c.Class != "CFQS_SwitchEx" {
+			continue
+		}
+		if c.CtrlID == 215 && c.W >= 300 && !has215 {
+			c215 = c
+			has215 = true
+		} else if c.CtrlID == 196 && c.W >= 300 && !has196 {
+			c196 = c
+			has196 = true
 		}
 	}
-	return 0, 0, 0, 0, false
+	if has215 && has196 && (c196.Y-c215.Y) >= 100 {
+		expanded = true
+	}
+	return
 }
 
-// clickTdxL2Tab ensures normal intraday view ("min") and clicks the "逐笔委托" tab on Tongdaxin's bottom 扩展 bar.
-// Uses dynamic ctrl_id=215 coordinates so SubWebView or window resize never shifts the target, and avoids
-// collapsing the 扩展 pane if it is already expanded (rc.Bottom - barY >= 130).
+// clickTdxL2Tab ensures normal intraday view ("min") and expands the "逐笔委托" tab on ctrl_id=196
+// ONLY when it is currently collapsed, so it never toggle-collapses an already-open 逐笔委托 pane.
 func clickTdxL2Tab(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
 	ensureTdxMinChartView(hwnd)
-	var rc winRectL2
-	ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
+	_, c196, has215, has196, expanded := findTdxL2BottomPane(hwnd)
+	if expanded {
 		return
 	}
-	cx := rc.Left + 212
-	cy := rc.Bottom - 57
-	if bx, by, _, bh, ok := findTdxExtBar215(hwnd); ok {
-		cx = bx + 213
-		cy = by + bh/2
+	var cx, cy int32
+	if has196 {
+		cx = c196.X + 213
+		cy = c196.Y + c196.H/2
+	} else {
+		var rc winRectL2
+		ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
+			return
+		}
+		cx = rc.Left + 212
+		cy = rc.Bottom - 55
 	}
+	_ = has215
 	procSetForegroundWindowL2.Call(hwnd)
 	time.Sleep(120 * time.Millisecond)
 	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
@@ -75,27 +93,26 @@ func clickTdxL2Tab(hwnd uintptr) {
 	time.Sleep(700 * time.Millisecond)
 }
 
-// triggerTdxLoadFullDay clicks inside Tongdaxin's L2 order panel and sends PageUp
+// triggerTdxLoadFullDay clicks inside Tongdaxin's expanded L2 order panel and sends PageUp
 // so Tongdaxin lazy-loads historical L2 orders back to 09:15:00.
+// Never sends PageUp if the bottom L2 pane is collapsed (preventing PageUp from flipping watchlist stocks!).
 func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
 	if hwnd == 0 {
 		return
 	}
-	var rc winRectL2
-	ret, _, _ := procGetWindowRectL2.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
-		return
+	c215, c196, _, _, expanded := findTdxL2BottomPane(hwnd)
+	if !expanded {
+		clickTdxL2Tab(hwnd)
+		c215, c196, _, _, expanded = findTdxL2BottomPane(hwnd)
+		if !expanded {
+			return
+		}
 	}
 	procSetForegroundWindowL2.Call(hwnd)
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 
-	// Click inside bottom-left L2 panel area (use dynamic ctrl_id=215 offset when available)
-	cx := rc.Left + 260
-	cy := rc.Bottom - 150
-	if bx, by, _, bh, ok := findTdxExtBar215(hwnd); ok && rc.Bottom-by >= 130 {
-		cx = bx + 260
-		cy = by + bh + 65
-	}
+	cx := c196.X + 260
+	cy := (c215.Y + c215.H + c196.Y) / 2
 	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
 	time.Sleep(35 * time.Millisecond)
 	procMouseEventL2.Call(0x0002, 0, 0, 0, 0) // LEFTDOWN
