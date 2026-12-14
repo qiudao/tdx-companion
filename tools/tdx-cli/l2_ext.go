@@ -184,6 +184,7 @@ func peekL2TickFirstBuySeq(c *Client) uint32 {
 
 func ensureFullDayTicksLoaded(c *Client, httpClient *http.Client, minP, maxP float64, exclSeq uint32) {
 	prevTotal := 0
+	prevFT := ""
 	for chunk := 0; chunk < 10; chunk++ {
 		q := url.Values{}
 		q.Set("format", "json")
@@ -215,10 +216,11 @@ func ensureFullDayTicksLoaded(c *Client, httpClient *http.Client, minP, maxP flo
 		if ft != "" && ft <= "09:25:05" {
 			return
 		}
-		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal {
+		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && ft >= prevFT) {
 			return
 		}
 		prevTotal = res.TotalInMem
+		prevFT = ft
 		fmt.Printf("   ↳ 回溯逐笔成交中: 已载入 %d 笔 (当前最早 %s)...\n", res.TotalInMem, ft)
 	}
 }

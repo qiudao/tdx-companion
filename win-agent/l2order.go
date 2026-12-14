@@ -465,8 +465,12 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(350 * time.Millisecond)
 			raw2, addr2, dur2, err2 := scanTdxL2Orders(hwnd)
 			if err2 == nil && len(raw2) >= len(raw) {
+				newFirstT := uint16(65535)
+				if len(raw2) >= 20 {
+					newFirstT = binary.LittleEndian.Uint16(raw2[18:20])
+				}
 				raw, addr, scanDur, err = raw2, addr2, dur2, nil
-				if len(raw2)/20 <= prevCount {
+				if len(raw2)/20 <= prevCount || newFirstT >= firstT {
 					if prevCount < 1500 && !triedTab {
 						triedTab = true
 						clickTdxL2Tab(hwnd)

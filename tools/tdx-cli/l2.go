@@ -292,6 +292,7 @@ func stitchMorningAndAfternoonL2(amGzPath, pmGzPath, dstGzPath string) (mergedRo
 
 func ensureFullDayLoaded(c *Client, httpClient *http.Client) {
 	prevTotal := 0
+	prevFT := ""
 	for chunk := 0; chunk < 10; chunk++ {
 		resp, err := httpClient.Get(c.BaseURL + "/data/l2-orders?format=json&summary=1&autoload=1")
 		if err != nil {
@@ -310,10 +311,11 @@ func ensureFullDayLoaded(c *Client, httpClient *http.Client) {
 		if ft != "" && ft <= "09:15:05" {
 			return
 		}
-		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal {
+		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && ft >= prevFT) {
 			return
 		}
 		prevTotal = res.TotalInMem
+		prevFT = ft
 		fmt.Printf("   ↳ 回溯早盘中: 已载入 %d 笔 (当前最早 %s)...\n", res.TotalInMem, ft)
 	}
 }
