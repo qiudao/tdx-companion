@@ -53,6 +53,8 @@ type L2SummaryResp struct {
 	Title      string `json:"title"`
 	MemAddr    string `json:"mem_addr"`
 	TotalInMem int    `json:"total_in_mem"`
+	FirstSeq   uint32 `json:"first_seq"`
+	LastSeq    uint32 `json:"last_seq"`
 	ScanMs     int64  `json:"scan_ms"`
 	Returned   int    `json:"returned"`
 	Summary    struct {
@@ -92,6 +94,8 @@ type l2ExportStats struct {
 	Written    int
 	FirstTime  string
 	LastTime   string
+	FirstSeq   uint32
+	LastSeq    uint32
 	Bytes      int64
 	ScanMs     int64
 	WriteMs    int64
@@ -290,11 +294,20 @@ func stitchMorningAndAfternoonL2(amGzPath, pmGzPath, dstGzPath string) (mergedRo
 	return mergedRows, firstT, lastT, st.Size(), nil
 }
 
-func ensureFullDayLoaded(c *Client, httpClient *http.Client) {
+func ensureFullDayLoaded(c *Client, httpClient *http.Client, qFilter url.Values) {
 	prevTotal := 0
 	prevFT := ""
 	for chunk := 0; chunk < 10; chunk++ {
-		resp, err := httpClient.Get(c.BaseURL + "/data/l2-orders?format=json&summary=1&autoload=1")
+		qp := url.Values{}
+		qp.Set("format", "json")
+		qp.Set("summary", "1")
+		qp.Set("autoload", "1")
+		for _, k := range []string{"min_p", "max_p", "exclude_seq"} {
+			if v := qFilter.Get(k); v != "" {
+				qp.Set(k, v)
+			}
+		}
+		resp, err := httpClient.Get(c.BaseURL + "/data/l2-orders?" + qp.Encode())
 		if err != nil {
 			return
 		}
@@ -326,7 +339,7 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 		qCopy[k] = append([]string(nil), v...)
 	}
 	if qCopy.Get("autoload") == "1" {
-		ensureFullDayLoaded(c, httpClient)
+		ensureFullDayLoaded(c, httpClient, qCopy)
 		qCopy.Del("autoload")
 	}
 	qCopy.Set("format", "csv")
@@ -359,6 +372,8 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 			Written    int    `json:"written"`
 			FirstTime  string `json:"first_time"`
 			LastTime   string `json:"last_time"`
+			FirstSeq   uint32 `json:"first_seq"`
+			LastSeq    uint32 `json:"last_seq"`
 			Bytes      int64  `json:"bytes"`
 			ScanMs     int64  `json:"scan_ms"`
 			WriteMs    int64  `json:"write_ms"`
@@ -426,6 +441,8 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 						Written:    mRows,
 						FirstTime:  mFirst,
 						LastTime:   mLast,
+						FirstSeq:   saveRes.FirstSeq,
+						LastSeq:    saveRes.LastSeq,
 						Bytes:      mBytes,
 						ScanMs:     saveRes.ScanMs,
 						WriteMs:    saveRes.WriteMs,
@@ -444,6 +461,8 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 			Written:    saveRes.Written,
 			FirstTime:  saveRes.FirstTime,
 			LastTime:   saveRes.LastTime,
+			FirstSeq:   saveRes.FirstSeq,
+			LastSeq:    saveRes.LastSeq,
 			Bytes:      n,
 			ScanMs:     saveRes.ScanMs,
 			WriteMs:    saveRes.WriteMs,
@@ -504,18 +523,35 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 }
 
 type l2MemSig struct {
-	Valid   bool
+	Valid    bool
 	FirstSeq uint32
+	LastSeq  uint32
 	FirstP   int
 	Count    int
 }
 
 func peekL2Signature(c *Client, openTab bool) l2MemSig {
-	path := "/data/l2-orders?format=json&autoload=0&limit=1"
+	return peekL2SignatureFiltered(c, openTab, 0, 0, "")
+}
+
+func peekL2SignatureFiltered(c *Client, openTab bool, minP, maxP float64, excludeSeqCSV string) l2MemSig {
+	qp := url.Values{}
+	qp.Set("format", "json")
+	qp.Set("autoload", "0")
+	qp.Set("limit", "1")
 	if openTab {
-		path += "&open_tab=1"
+		qp.Set("open_tab", "1")
 	}
-	raw, err := c.getBytes(path)
+	if minP > 0 {
+		qp.Set("min_p", fmt.Sprintf("%.4f", minP))
+	}
+	if maxP > 0 {
+		qp.Set("max_p", fmt.Sprintf("%.4f", maxP))
+	}
+	if excludeSeqCSV != "" {
+		qp.Set("exclude_seq", excludeSeqCSV)
+	}
+	raw, err := c.getBytes("/data/l2-orders?" + qp.Encode())
 	if err != nil {
 		return l2MemSig{}
 	}
@@ -523,12 +559,83 @@ func peekL2Signature(c *Client, openTab bool) l2MemSig {
 	if err := json.Unmarshal(raw, &res); err != nil || !res.OK || len(res.Orders) == 0 {
 		return l2MemSig{}
 	}
+	fSeq := res.FirstSeq
+	if fSeq == 0 {
+		fSeq = res.Orders[0].Seq
+	}
 	return l2MemSig{
 		Valid:    true,
-		FirstSeq: res.Orders[0].Seq,
+		FirstSeq: fSeq,
+		LastSeq:  res.LastSeq,
 		FirstP:   int(math.Round(res.Orders[0].Price * 1000)),
 		Count:    res.TotalInMem,
 	}
+}
+
+// inspectTradesPriceBand reads pre_close and [minPrice, maxPrice] from an archived _trades.csv.gz
+// so scanTdxL2OrdersFiltered can reject freed C++ heap ghost buffers from differently-priced stocks.
+func inspectTradesPriceBand(tradesGzPath, tdxKey, stockName string) (minP, maxP float64) {
+	if strings.HasPrefix(stockName, "N") || strings.HasPrefix(stockName, "C") {
+		return 0, 0 // Uncapped early-day IPO
+	}
+	f, err := os.Open(tradesGzPath)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return 0, 0
+	}
+	defer gz.Close()
+	sc := bufio.NewScanner(gz)
+	if !sc.Scan() { // header
+		return 0, 0
+	}
+	var preClose, loP, hiP float64
+	for sc.Scan() {
+		parts := strings.Split(sc.Text(), ",")
+		if len(parts) < 9 {
+			continue
+		}
+		if p, err := strconv.ParseFloat(parts[2], 64); err == nil && p > 0 {
+			if loP == 0 || p < loP {
+				loP = p
+			}
+			if p > hiP {
+				hiP = p
+			}
+		}
+		if preClose == 0 {
+			if pc, err := strconv.ParseFloat(parts[8], 64); err == nil && pc > 0 {
+				preClose = pc
+			}
+		}
+	}
+	if preClose <= 0 && loP <= 0 {
+		return 0, 0
+	}
+	pct := 0.125
+	if len(tdxKey) == 7 {
+		pfx, code := tdxKey[:1], tdxKey[1:]
+		switch {
+		case pfx == "2":
+			pct = 0.325
+		case strings.HasPrefix(code, "300") || strings.HasPrefix(code, "301") || strings.HasPrefix(code, "688") || isETFCode(pfx, code):
+			pct = 0.225
+		}
+	}
+	if preClose > 0 {
+		minP = preClose * (1.0 - pct)
+		maxP = preClose * (1.0 + pct)
+	}
+	if loP > 0 && (minP == 0 || loP*0.97 < minP) {
+		minP = loP * 0.97
+	}
+	if hiP > 0 && hiP*1.03 > maxP {
+		maxP = hiP * 1.03
+	}
+	return minP, maxP
 }
 
 type batchTarget struct {
@@ -746,6 +853,27 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		BookPath string
 	}
 	var bookQueue []pendingBookJob
+	ghostSeqSet := map[uint32]bool{}
+	addGhostSeq := func(s uint32) {
+		if s > 0 {
+			ghostSeqSet[s] = true
+		}
+	}
+	buildExcludeSeqCSV := func(extra ...uint32) string {
+		var parts []string
+		seen := map[uint32]bool{}
+		for s := range ghostSeqSet {
+			seen[s] = true
+			parts = append(parts, strconv.FormatUint(uint64(s), 10))
+		}
+		for _, s := range extra {
+			if s > 0 && !seen[s] {
+				seen[s] = true
+				parts = append(parts, strconv.FormatUint(uint64(s), 10))
+			}
+		}
+		return strings.Join(parts, ",")
+	}
 
 	// Pass 1: Archive all stocks' core L2 orders (.csv.gz), 3s trades (_trades.csv.gz), and SSE single ticks (_ticks.csv.gz)
 	// strictly inside normal intraday ("min") view WITHOUT clicking 超盘, preventing slow zst_cache/*.img downloads
@@ -795,7 +923,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			return " [队列阶段2]"
 		}
 
-		ensureTicks := func(alreadySwitched bool, prevTickSeq uint32) string {
+		ensureTicks := func(alreadySwitched bool, prevTickSeq uint32, bandMinP, bandMaxP float64) string {
 			if !wantTicks {
 				return ""
 			}
@@ -816,7 +944,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 					}
 				}
 			}
-			nTk, ftTk, ltTk, szTk, errK := archiveCompanionTicksGzip(c, httpClient, 0, 0, prevTickSeq, ticksPath)
+			nTk, ftTk, ltTk, szTk, errK := archiveCompanionTicksGzip(c, httpClient, bandMinP, bandMaxP, prevTickSeq, ticksPath)
 			if errK == nil {
 				return fmt.Sprintf(" +逐笔成交%d笔(%s~%s,%.2fMB)", nTk, ftTk, ltTk, float64(szTk)/(1024*1024))
 			}
@@ -834,13 +962,14 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 					stBefore, _ := c.Status()
 					alreadyOn := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name && stBefore.ChartType == "min"
 					trNote := ensureTrades()
+					bMinP, bMaxP := inspectTradesPriceBand(tradesPath, t.Key, t.Name)
 					bkNote := queueBookIfNeeded()
 					tkNote := ensureTicks(alreadyOn, func() uint32 {
 						if alreadyOn {
 							return 0
 						}
 						return prevTickSeq
-					}())
+					}(), bMinP, bMaxP)
 					skipCnt++
 					fmt.Printf("[%02d/%02d] ⏭️  委托已归档 %s %-10s (%s, %s~%s, %.2f MB %s%s%s)\n",
 						i+1, len(targets), t.Code, t.Name, fname, firstT, lastT, float64(st.Size())/(1024*1024), trNote, bkNote, tkNote)
@@ -852,11 +981,20 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		}
 
 		tItem := time.Now()
+		// Fetch Eastmoney 3s trades first (0.3s pure HTTP) so we know exact today price band [bandMinP, bandMaxP]
+		// to filter out unzeroed freed C++ heap ghost buffers in TdxW.exe memory!
+		trNote := ensureTrades()
+		bandMinP, bandMaxP := inspectTradesPriceBand(tradesPath, t.Key, t.Name)
+
 		stBefore, _ := c.Status()
 		alreadyOnTarget := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name && stBefore.ChartType == "min"
 		prevSig := peekL2Signature(c, false)
 		prevTickSeq := uint32(0)
+		exclCSV := buildExcludeSeqCSV()
 		if !alreadyOnTarget {
+			addGhostSeq(prevSig.FirstSeq)
+			addGhostSeq(prevSig.LastSeq)
+			exclCSV = buildExcludeSeqCSV(prevSig.FirstSeq, prevSig.LastSeq)
 			prevTickSeq = peekL2TickFirstBuySeq(c)
 		}
 
@@ -866,7 +1004,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 				fmt.Printf("[%02d/%02d] ❌ 切股失败 %s %s: %v\n", i+1, len(targets), t.Code, t.Name, err)
 				continue
 			}
-			// Wait for window title + fresh L2 tail buffer in memory
+			// Wait for window title + fresh L2 tail buffer in memory (filtered by bandMinP..bandMaxP & exclude_seq)
 			fresh := false
 			openedTab := false
 			for waitStep := 0; waitStep < 14; waitStep++ {
@@ -878,14 +1016,14 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 				if stBefore != nil && stNow.Stock == stBefore.Stock && t.Name != stBefore.Stock {
 					continue
 				}
-				sig := peekL2Signature(c, false)
+				sig := peekL2SignatureFiltered(c, false, bandMinP, bandMaxP, exclCSV)
 				if sig.Valid && (!prevSig.Valid || sig.FirstSeq != prevSig.FirstSeq || sig.FirstP != prevSig.FirstP) {
 					fresh = true
 					break
 				}
 				if waitStep >= 4 && !openedTab {
 					openedTab = true
-					sig2 := peekL2Signature(c, true)
+					sig2 := peekL2SignatureFiltered(c, true, bandMinP, bandMaxP, exclCSV)
 					if sig2.Valid && (!prevSig.Valid || sig2.FirstSeq != prevSig.FirstSeq || sig2.FirstP != prevSig.FirstP) {
 						fresh = true
 						break
@@ -914,14 +1052,24 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 
 		q := url.Values{}
 		q.Set("autoload", "1")
+		if bandMinP > 0 {
+			q.Set("min_p", fmt.Sprintf("%.4f", bandMinP))
+		}
+		if bandMaxP > 0 {
+			q.Set("max_p", fmt.Sprintf("%.4f", bandMaxP))
+		}
+		if exclCSV != "" {
+			q.Set("exclude_seq", exclCSV)
+		}
 		stats, err := exportCurrentStockL2(c, httpClient, outPath, q)
 		if err != nil {
 			failCnt++
 			fmt.Printf("[%02d/%02d] ❌ 导出失败 %s %s: %v\n", i+1, len(targets), t.Code, t.Name, err)
 			continue
 		}
-		trNote := ensureTrades()
-		tkNote := ensureTicks(true, prevTickSeq)
+		addGhostSeq(stats.FirstSeq)
+		addGhostSeq(stats.LastSeq)
+		tkNote := ensureTicks(true, prevTickSeq, bandMinP, bandMaxP)
 		bkNote := queueBookIfNeeded()
 		okCnt++
 		spanStr := ""
@@ -1319,7 +1467,7 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	mux.HandleFunc("/api/l2.csv", func(w http.ResponseWriter, r *http.Request) {
 		vmName := findRunningWindowsVM()
 		if vmName != "" {
-			ensureFullDayLoaded(c, httpClient)
+			ensureFullDayLoaded(c, httpClient, url.Values{})
 			winTmp := `C:\Windows\Temp\tdx_l2_serve.csv.gz`
 			endpoint := c.BaseURL + "/data/l2-orders?format=csv&autoload=0&save=" + url.QueryEscape(winTmp)
 			resp, err := httpClient.Get(endpoint)

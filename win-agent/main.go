@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.6.2"
+const agentVersion = "2.6.3"
 
 var startTime = time.Now()
 
@@ -239,6 +239,11 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	// Prevent Windows VM idle display blanking / sleep from stalling Tongdaxin UI & L2 lazy-load
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	procSetThreadExecutionState := kernel32.NewProc("SetThreadExecutionState")
+	procSetThreadExecutionState.Call(0x80000003) // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+
 	startHongjingRegisterLoop("tdx", agentVersion, 19876)
 	mux := http.NewServeMux()
 	// Hongjing plugin endpoint

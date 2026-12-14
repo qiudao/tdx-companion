@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -36,7 +37,19 @@ type winRectL2 struct {
 	Left, Top, Right, Bottom int32
 }
 
+// findTdxExtBar215 locates Tongdaxin's intraday 扩展 tab bar (CFQS_SwitchEx ctrl_id 215).
+func findTdxExtBar215(hwnd uintptr) (x, y, w, h int32, ok bool) {
+	for _, c := range collectVisibleChildren(hwnd, 90) {
+		if c.Class == "CFQS_SwitchEx" && c.CtrlID == 215 && c.W >= 300 {
+			return c.X, c.Y, c.W, c.H, true
+		}
+	}
+	return 0, 0, 0, 0, false
+}
+
 // clickTdxL2Tab ensures normal intraday view ("min") and clicks the "逐笔委托" tab on Tongdaxin's bottom 扩展 bar.
+// Uses dynamic ctrl_id=215 coordinates so SubWebView or window resize never shifts the target, and avoids
+// collapsing the 扩展 pane if it is already expanded (rc.Bottom - barY >= 130).
 func clickTdxL2Tab(hwnd uintptr) {
 	if hwnd == 0 {
 		return
@@ -47,10 +60,14 @@ func clickTdxL2Tab(hwnd uintptr) {
 	if ret == 0 || rc.Right-rc.Left < 400 || rc.Bottom-rc.Top < 300 {
 		return
 	}
-	procSetForegroundWindowL2.Call(hwnd)
-	time.Sleep(120 * time.Millisecond)
 	cx := rc.Left + 212
 	cy := rc.Bottom - 57
+	if bx, by, _, bh, ok := findTdxExtBar215(hwnd); ok {
+		cx = bx + 213
+		cy = by + bh/2
+	}
+	procSetForegroundWindowL2.Call(hwnd)
+	time.Sleep(120 * time.Millisecond)
 	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
 	time.Sleep(40 * time.Millisecond)
 	procMouseEventL2.Call(0x0002, 0, 0, 0, 0)
@@ -58,8 +75,8 @@ func clickTdxL2Tab(hwnd uintptr) {
 	time.Sleep(700 * time.Millisecond)
 }
 
-// triggerTdxLoadFullDay clicks inside Tongdaxin's L2 order panel and sends Home/PageUp
-// so Tongdaxin lazy-loads historical L2 ticks back to 09:15:00.
+// triggerTdxLoadFullDay clicks inside Tongdaxin's L2 order panel and sends PageUp
+// so Tongdaxin lazy-loads historical L2 orders back to 09:15:00.
 func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
 	if hwnd == 0 {
 		return
@@ -72,9 +89,13 @@ func triggerTdxLoadFullDay(hwnd uintptr, rounds int) {
 	procSetForegroundWindowL2.Call(hwnd)
 	time.Sleep(120 * time.Millisecond)
 
-	// Click inside bottom-left L2 panel area (works for both full-screen 逐笔委托明细 and bottom 扩展 逐笔委托)
+	// Click inside bottom-left L2 panel area (use dynamic ctrl_id=215 offset when available)
 	cx := rc.Left + 260
 	cy := rc.Bottom - 150
+	if bx, by, _, bh, ok := findTdxExtBar215(hwnd); ok && rc.Bottom-by >= 130 {
+		cx = bx + 260
+		cy = by + bh + 65
+	}
 	procSetCursorPosL2.Call(uintptr(cx), uintptr(cy))
 	time.Sleep(35 * time.Millisecond)
 	procMouseEventL2.Call(0x0002, 0, 0, 0, 0) // LEFTDOWN
@@ -280,6 +301,10 @@ func decodeL2Rec(idx int, b []byte) L2Order {
 // scanTdxL2Orders performs a read-only memory scan of tdxw.exe and returns
 // the raw 20-byte packed slice of the largest L2 逐笔委托 array found.
 func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
+	return scanTdxL2OrdersFiltered(hwnd, 0, 0, nil)
+}
+
+func scanTdxL2OrdersFiltered(hwnd uintptr, minP10k, maxP10k uint32, excludeSeqs map[uint32]bool) ([]byte, uintptr, time.Duration, error) {
 	t0 := time.Now()
 	if hwnd == 0 {
 		return nil, 0, 0, fmt.Errorf("tongdaxin window not found")
@@ -295,6 +320,22 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 		return nil, 0, 0, fmt.Errorf("OpenProcess(%d) failed: %v", pid, err)
 	}
 	defer procCloseHandleL2.Call(h)
+
+	inBand := func(b []byte) bool {
+		if !isValidL2Rec(b) {
+			return false
+		}
+		if minP10k > 0 || maxP10k > 0 {
+			p := binary.LittleEndian.Uint32(b[0:4])
+			// Allow p==0 for SZSE market orders (1B/1S/UB/US), enforce band on all priced limit/cancel orders
+			if p > 0 {
+				if (minP10k > 0 && p < minP10k) || (maxP10k > 0 && p > maxP10k) {
+					return false
+				}
+			}
+		}
+		return true
+	}
 
 	var bestRaw []byte
 	var bestAddr uintptr
@@ -329,16 +370,20 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 			hitOff := -1
 			for align := 0; align < 20; align++ {
 				off := probe + align
-				if !isValidL2Rec(buf[off : off+20]) {
+				if !inBand(buf[off : off+20]) {
 					continue
 				}
 				allOK := true
+				hasPriced := binary.LittleEndian.Uint32(buf[off:off+4]) > 0
 				prevT := binary.LittleEndian.Uint16(buf[off+18 : off+20])
 				for k := 1; k < 10; k++ {
 					rec := buf[off+k*20 : off+(k+1)*20]
-					if !isValidL2Rec(rec) {
+					if !inBand(rec) {
 						allOK = false
 						break
+					}
+					if binary.LittleEndian.Uint32(rec[0:4]) > 0 {
+						hasPriced = true
 					}
 					curT := binary.LittleEndian.Uint16(rec[18:20])
 					if curT < prevT {
@@ -347,7 +392,7 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 					}
 					prevT = curT
 				}
-				if allOK {
+				if allOK && hasPriced {
 					hitOff = off
 					break
 				}
@@ -360,7 +405,7 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 			for start >= 20 {
 				prev := buf[start-20 : start]
 				curT := binary.LittleEndian.Uint16(buf[start+18 : start+20])
-				if isValidL2Rec(prev) {
+				if inBand(prev) {
 					prevT := binary.LittleEndian.Uint16(prev[18:20])
 					if prevT > curT+5 {
 						break
@@ -372,7 +417,7 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 				bridged := false
 				for gap := 1; gap <= 30 && start >= (gap+2)*20; gap++ {
 					candOff := start - (gap+1)*20
-					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff-20:candOff]) {
+					if inBand(buf[candOff:candOff+20]) && inBand(buf[candOff-20:candOff]) {
 						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
 						if candT <= curT+5 {
 							start = candOff
@@ -390,7 +435,7 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 			for end+20 <= len(buf) {
 				cur := buf[end : end+20]
 				prevT := binary.LittleEndian.Uint16(buf[end-2 : end])
-				if isValidL2Rec(cur) {
+				if inBand(cur) {
 					curT := binary.LittleEndian.Uint16(cur[18:20])
 					if curT+5 < prevT {
 						break
@@ -402,7 +447,7 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 				bridged := false
 				for gap := 1; gap <= 30 && end+(gap+2)*20 <= len(buf); gap++ {
 					candOff := end + gap*20
-					if isValidL2Rec(buf[candOff:candOff+20]) && isValidL2Rec(buf[candOff+20:candOff+40]) {
+					if inBand(buf[candOff:candOff+20]) && inBand(buf[candOff+20:candOff+40]) {
 						candT := binary.LittleEndian.Uint16(buf[candOff+18 : candOff+20])
 						if candT+5 >= prevT {
 							end = candOff + 20
@@ -415,6 +460,16 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 					continue
 				}
 				break
+			}
+
+			// Skip freed C++ heap ghost buffers left behind by previously viewed stocks
+			if len(excludeSeqs) > 0 && end-start >= 20 {
+				firstSeq := binary.LittleEndian.Uint32(buf[start+14 : start+18])
+				lastSeq := binary.LittleEndian.Uint32(buf[end-6 : end-2])
+				if excludeSeqs[firstSeq] || excludeSeqs[lastSeq] {
+					probe = end
+					continue
+				}
 			}
 
 			span := end - start
@@ -433,21 +488,51 @@ func scanTdxL2Orders(hwnd uintptr) ([]byte, uintptr, time.Duration, error) {
 	return bestRaw, bestAddr, time.Since(t0), nil
 }
 
+func parseExcludeSeqMap(raw string) map[uint32]bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := map[uint32]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if v, err := strconv.ParseUint(part, 10, 32); err == nil && v > 0 {
+			out[uint32(v)] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 	hwnd, title := findTdxWindow()
 	stock := extractStockName(title)
 	q := r.URL.Query()
 	autoLoad := q.Get("autoload") == "1" || q.Get("autoload") == "true"
 
+	var minP10k, maxP10k uint32
+	if v, err := strconv.ParseFloat(strings.TrimSpace(q.Get("min_p")), 64); err == nil && v > 0 {
+		minP10k = uint32(math.Round(v * 10000))
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(q.Get("max_p")), 64); err == nil && v > 0 {
+		maxP10k = uint32(math.Round(v * 10000))
+	}
+	exclSeqs := parseExcludeSeqMap(q.Get("exclude_seq"))
+
 	if q.Get("open_tab") == "1" && hwnd != 0 {
 		clickTdxL2Tab(hwnd)
 	}
 
-	raw, addr, scanDur, err := scanTdxL2Orders(hwnd)
+	raw, addr, scanDur, err := scanTdxL2OrdersFiltered(hwnd, minP10k, maxP10k, exclSeqs)
 	if autoLoad && hwnd != 0 {
 		if len(raw) == 0 {
 			clickTdxL2Tab(hwnd)
-			raw, addr, scanDur, err = scanTdxL2Orders(hwnd)
+			raw, addr, scanDur, err = scanTdxL2OrdersFiltered(hwnd, minP10k, maxP10k, exclSeqs)
 		}
 		// Scroll backward in 45s bounded wall-clock chunks so HTTP never times out; client loops until first_time <= 09:15:05 or count stalls.
 		tAuto0 := time.Now()
@@ -464,7 +549,7 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 			}
 			triggerTdxLoadFullDay(hwnd, 35)
 			time.Sleep(350 * time.Millisecond)
-			raw2, addr2, dur2, err2 := scanTdxL2Orders(hwnd)
+			raw2, addr2, dur2, err2 := scanTdxL2OrdersFiltered(hwnd, minP10k, maxP10k, exclSeqs)
 			if err2 == nil && len(raw2) >= len(raw) {
 				newFirstT := uint16(65535)
 				if len(raw2) >= 20 {
@@ -646,6 +731,12 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var firstSeq, lastSeq uint32
+	if totalAll > 0 {
+		firstSeq = binary.LittleEndian.Uint32(raw[14:18])
+		lastOff := (totalAll - 1) * 20
+		lastSeq = binary.LittleEndian.Uint32(raw[lastOff+14 : lastOff+18])
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	resp := map[string]any{
 		"ok":           true,
@@ -653,6 +744,8 @@ func handleL2Orders(w http.ResponseWriter, r *http.Request) {
 		"title":        title,
 		"mem_addr":     fmt.Sprintf("0x%X", addr),
 		"total_in_mem": totalAll,
+		"first_seq":    firstSeq,
+		"last_seq":     lastSeq,
 		"scan_ms":      scanDur.Milliseconds(),
 		"summary":      sum,
 	}
