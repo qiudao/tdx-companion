@@ -311,7 +311,7 @@ func ensureFullDayLoaded(c *Client, httpClient *http.Client) {
 		if ft != "" && ft <= "09:15:05" {
 			return
 		}
-		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && ft >= prevFT) {
+		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && res.TotalInMem-prevTotal < 800 && ft >= prevFT) {
 			return
 		}
 		prevTotal = res.TotalInMem
@@ -412,9 +412,9 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 			_ = os.Remove(tmpLocal)
 			return nil, waitErr
 		}
-		// If new post-close capture truncated early morning (>09:15:05 due to 1.6M TDX cap) and outPath already holds an earlier morning snapshot, stitch them losslessly!
+		// If new post-close capture truncated early morning (>09:15:05 due to 1.6M TDX cap) and outPath already holds a contiguous/overlapping morning snapshot, stitch them losslessly!
 		if strings.HasSuffix(strings.ToLower(outPath), ".gz") && saveRes.FirstTime > "09:15:05" {
-			if amFirst, _, amRows, ok := inspectGzipL2TimeSpan(outPath); ok && amRows > 0 && amFirst < saveRes.FirstTime {
+			if amFirst, amLast, amRows, ok := inspectGzipL2TimeSpan(outPath); ok && amRows > 0 && amFirst < saveRes.FirstTime && amLast >= saveRes.FirstTime {
 				mRows, mFirst, mLast, mBytes, mErr := stitchMorningAndAfternoonL2(outPath, tmpLocal, outPath)
 				_ = os.Remove(tmpLocal)
 				if mErr == nil {
@@ -740,6 +740,16 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 	tStart := time.Now()
 	var okCnt, skipCnt, failCnt int
 
+	type pendingBookJob struct {
+		Idx      int
+		Target   batchTarget
+		BookPath string
+	}
+	var bookQueue []pendingBookJob
+
+	// Pass 1: Archive all stocks' core L2 orders (.csv.gz), 3s trades (_trades.csv.gz), and SSE single ticks (_ticks.csv.gz)
+	// strictly inside normal intraday ("min") view WITHOUT clicking 超盘, preventing slow zst_cache/*.img downloads
+	// from occupying Tongdaxin's L2 socket or switching into super_min mid-batch.
 	for i, t := range targets {
 		safe := sanitizeStockFilename(t.Name)
 		if safe == "" {
@@ -754,11 +764,16 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		isETF := t.Kind == "ETF" || (len(t.Key) == 7 && isETFCode(t.Key[:1], t.Key[1:]))
 		wantBook := withBook && !isETF
 		wantTicks := shouldArchiveTicks(ticksMode, t.Key)
+		now := time.Now()
+		isPostClose := dateStr != now.Format("20060102") || now.Hour() >= 15
 
 		ensureTrades := func() string {
 			if !force {
 				if stT, errT := os.Stat(tradesPath); errT == nil && stT.Size() > 512 {
-					return "+分笔"
+					_, lastTrT, _, trOK := inspectGzipL2TimeSpan(tradesPath)
+					if !isPostClose || !trOK || lastTrT >= "14:57:00" {
+						return "+分笔"
+					}
 				}
 			}
 			if nTr, amtYi, errT := archiveCompanionTradesGzip(t.Key, tradesPath); errT == nil {
@@ -767,8 +782,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			return ""
 		}
 
-		var limDn, limUp float64
-		ensureBook := func() string {
+		queueBookIfNeeded := func() string {
 			if !wantBook {
 				return ""
 			}
@@ -777,13 +791,8 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 					return " +十档队列"
 				}
 			}
-			nBk, ld, lu, szBk, errB := archiveCompanionBookGzip(c, httpClient, t.Key, dateStr, bookPath)
-			if errB == nil {
-				limDn, limUp = ld, lu
-				return fmt.Sprintf(" +十档队列%d帧/%.0fKB", nBk, float64(szBk)/1024.0)
-			}
-			fmt.Printf("   ⚠️ %s 十档队列归档失败: %v\n", t.Name, errB)
-			return ""
+			bookQueue = append(bookQueue, pendingBookJob{Idx: i, Target: t, BookPath: bookPath})
+			return " [队列阶段2]"
 		}
 
 		ensureTicks := func(alreadySwitched bool, prevTickSeq uint32) string {
@@ -792,7 +801,10 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			}
 			if !force {
 				if stK, errK := os.Stat(ticksPath); errK == nil && stK.Size() > 512 {
-					return " +逐笔成交"
+					_, lastTkT, _, tkOK := inspectGzipL2TimeSpan(ticksPath)
+					if !isPostClose || !tkOK || lastTkT >= "14:57:00" {
+						return " +逐笔成交"
+					}
 				}
 			}
 			if !alreadySwitched {
@@ -804,12 +816,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 					}
 				}
 			}
-			minP, maxP := 0.0, 0.0
-			if limDn > 0 && limUp > limDn {
-				minP = limDn * 0.96
-				maxP = limUp * 1.04
-			}
-			nTk, ftTk, ltTk, szTk, errK := archiveCompanionTicksGzip(c, httpClient, minP, maxP, prevTickSeq, ticksPath)
+			nTk, ftTk, ltTk, szTk, errK := archiveCompanionTicksGzip(c, httpClient, 0, 0, prevTickSeq, ticksPath)
 			if errK == nil {
 				return fmt.Sprintf(" +逐笔成交%d笔(%s~%s,%.2fMB)", nTk, ftTk, ltTk, float64(szTk)/(1024*1024))
 			}
@@ -820,7 +827,6 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		if !force {
 			if st, err := os.Stat(outPath); err == nil && st.Size() > 20*1024 {
 				firstT, lastT, rowCnt, spanOK := inspectGzipL2TimeSpan(outPath)
-				now := time.Now()
 				isLunchWindow := dateStr == now.Format("20060102") && (now.Hour() < 13 || (now.Hour() == 13 && now.Minute() < 5))
 				fullMorning := !spanOK || firstT <= "09:35:00" || rowCnt >= 1400000
 				if fullMorning && (!spanOK || lastT >= "14:57:00" || (isLunchWindow && lastT >= "11:29:00")) {
@@ -828,7 +834,7 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 					stBefore, _ := c.Status()
 					alreadyOn := stBefore != nil && t.Name != "" && strings.TrimSpace(stBefore.Stock) == t.Name && stBefore.ChartType == "min"
 					trNote := ensureTrades()
-					bkNote := ensureBook()
+					bkNote := queueBookIfNeeded()
 					tkNote := ensureTicks(alreadyOn, func() uint32 {
 						if alreadyOn {
 							return 0
@@ -915,8 +921,8 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 			continue
 		}
 		trNote := ensureTrades()
-		bkNote := ensureBook()
 		tkNote := ensureTicks(true, prevTickSeq)
+		bkNote := queueBookIfNeeded()
 		okCnt++
 		spanStr := ""
 		if stats.FirstTime != "" && stats.LastTime != "" {
@@ -924,11 +930,35 @@ func runBatchL2Archive(c *Client, httpClient *http.Client, targets []batchTarget
 		}
 		fmt.Printf("[%02d/%02d] ✅ %s %-10s -> %s (%d 笔, %s%.2f MB %s%s%s, 耗时 %v)\n",
 			i+1, len(targets), t.Code, t.Name, fname, stats.Written, spanStr,
-			float64(stats.Bytes)/(1024*1024), trNote, bkNote, tkNote, time.Since(tItem).Round(100*time.Millisecond))
+			float64(stats.Bytes)/(1024*1024), trNote, tkNote, bkNote, time.Since(tItem).Round(100*time.Millisecond))
 	}
 
-	fmt.Printf("\n[批量归档完成] 新归档委托=%d | 委托已存在(含增量补表)=%d | 失败/无数据=%d | 总耗时=%v\n",
-		okCnt, skipCnt, failCnt, time.Since(tStart).Round(time.Second))
+	// Pass 2: Dedicated 超盘回放 10-level book + top-50 queue pass after all core L2 orders/ticks are safely saved
+	var bookOk, bookFail int
+	if len(bookQueue) > 0 {
+		fmt.Printf("\n[阶段2: 十档队列超盘回放] 待提取=%d 只 (独立阶段，避免阻塞逐笔委托连接)...\n", len(bookQueue))
+		for j, job := range bookQueue {
+			t0 := time.Now()
+			nBk, _, _, szBk, errB := archiveCompanionBookGzip(c, httpClient, job.Target.Key, dateStr, job.BookPath)
+			if errB == nil {
+				bookOk++
+				fmt.Printf("  [队列 %02d/%02d] ✅ %s %-10s -> +十档队列 %d 帧 (%.0f KB, 耗时 %v)\n",
+					j+1, len(bookQueue), job.Target.Code, job.Target.Name, nBk, float64(szBk)/1024.0, time.Since(t0).Round(100*time.Millisecond))
+			} else {
+				bookFail++
+				fmt.Printf("  [队列 %02d/%02d] ⚠️  %s %-10s 十档队列跳过: %v\n",
+					j+1, len(bookQueue), job.Target.Code, job.Target.Name, errB)
+			}
+		}
+		// Restore normal min view + L2 order tab for interactive viewing
+		if len(targets) > 0 {
+			_ = c.SwitchMin(targets[0].Key)
+			_ = peekL2Signature(c, true)
+		}
+	}
+
+	fmt.Printf("\n[批量归档完成] 新归档委托=%d | 委托已存在(含增量补表)=%d | 失败/无数据=%d | 十档队列=%d/%d | 总耗时=%v\n",
+		okCnt, skipCnt, failCnt, bookOk, len(bookQueue), time.Since(tStart).Round(time.Second))
 	return nil
 }
 

@@ -448,8 +448,9 @@ func handleL2Ticks(w http.ResponseWriter, r *http.Request) {
 				if len(raw2) >= 20 {
 					newFirstT = binary.LittleEndian.Uint16(raw2[18:20])
 				}
+				newCount := len(raw2) / 20
 				raw, addr, scanDur, err = raw2, addr2, dur2, nil
-				if len(raw2)/20 <= prevCount || newFirstT >= firstT {
+				if newCount <= prevCount || (newCount-prevCount < 800 && newFirstT >= firstT) {
 					stalls++
 					if stalls >= 2 {
 						break

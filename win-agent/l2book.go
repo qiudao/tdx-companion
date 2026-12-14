@@ -394,11 +394,11 @@ func ensureTdxBookImg(hwnd uintptr, key, wantDate string, autoLoad bool) (string
 		return "", fmt.Errorf("could not locate CFQS_SwitchEx ctrl_id 218 (超盘 button) on intraday chart")
 	}
 
-	// Poll zst_cache for newly downloaded .img file (allow up to 20s for slower SZSE downloads)
+	// Poll zst_cache for newly downloaded .img file (post-close SZSE downloads can take 45~75s)
 	var foundPath string
 	var prevSize int64
 	stableHits := 0
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(75 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(180 * time.Millisecond)
 		p := findCachedBookImg(mktPrefix, code, wantDate)

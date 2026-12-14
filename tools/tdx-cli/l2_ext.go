@@ -216,7 +216,7 @@ func ensureFullDayTicksLoaded(c *Client, httpClient *http.Client, minP, maxP flo
 		if ft != "" && ft <= "09:25:05" {
 			return
 		}
-		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && ft >= prevFT) {
+		if res.TotalInMem >= 1599000 || res.TotalInMem <= prevTotal || (prevFT != "" && res.TotalInMem-prevTotal < 800 && ft >= prevFT) {
 			return
 		}
 		prevTotal = res.TotalInMem
