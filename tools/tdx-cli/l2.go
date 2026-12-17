@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -345,11 +346,19 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 	qCopy.Set("format", "csv")
 
 	tmpLocal := outPath + ".tmp"
+	if strings.HasSuffix(strings.ToLower(outPath), ".gz") {
+		tmpLocal = outPath + ".tmp.gz"
+	}
 	_ = os.MkdirAll(filepath.Dir(outPath), 0755)
 
-	// Fast path on Parallels: save .csv.gz on Windows disk, pull via prlctl stdout (~8MB/s vs ~60KB/s VirtIO TCP)
-	if vmName := findRunningWindowsVM(); vmName != "" {
+	// Fast path on Windows / Parallels: save .csv.gz directly on Windows disk
+	vmName := findRunningWindowsVM()
+	isLocalWinGz := runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(outPath), ".gz")
+	if vmName != "" || isLocalWinGz {
 		winTmp := `C:\Windows\Temp\tdx_l2_export.csv.gz`
+		if isLocalWinGz {
+			winTmp = tmpLocal
+		}
 		qCopy.Set("save", winTmp)
 		endpoint := c.BaseURL + "/data/l2-orders?" + qCopy.Encode()
 		resp, err := httpClient.Get(endpoint)
@@ -385,49 +394,58 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 			return nil, fmt.Errorf("%s", saveRes.Err)
 		}
 
-		psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
-		ctxPull, cancelPull := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancelPull()
-		cmd := exec.CommandContext(ctxPull, "/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, err
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		var reader io.Reader = stdout
-		var gz *gzip.Reader
-		if !strings.HasSuffix(strings.ToLower(outPath), ".gz") {
-			gz, err = gzip.NewReader(stdout)
+		var n int64
+		if isLocalWinGz {
+			n = saveRes.Bytes
+			if st, err := os.Stat(tmpLocal); err == nil {
+				n = st.Size()
+			}
+		} else {
+			psCmd := `$fs=[IO.File]::OpenRead('` + winTmp + `'); $fs.CopyTo([Console]::OpenStandardOutput()); $fs.Close(); Remove-Item -Force '` + winTmp + `' -ErrorAction SilentlyContinue`
+			ctxPull, cancelPull := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancelPull()
+			cmd := exec.CommandContext(ctxPull, "/usr/local/bin/prlctl", "exec", vmName, "powershell", "-NoProfile", "-Command", psCmd)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				return nil, err
+			}
+			if err := cmd.Start(); err != nil {
+				return nil, err
+			}
+			var reader io.Reader = stdout
+			var gz *gzip.Reader
+			if !strings.HasSuffix(strings.ToLower(outPath), ".gz") {
+				gz, err = gzip.NewReader(stdout)
+				if err != nil {
+					_ = cmd.Wait()
+					return nil, err
+				}
+				reader = gz
+			}
+			f, err := os.Create(tmpLocal)
 			if err != nil {
 				_ = cmd.Wait()
 				return nil, err
 			}
-			reader = gz
-		}
-		f, err := os.Create(tmpLocal)
-		if err != nil {
-			_ = cmd.Wait()
-			return nil, err
-		}
-		n, copyErr := io.Copy(f, reader)
-		if gz != nil {
-			_ = gz.Close()
-		}
-		closeErr := f.Close()
-		waitErr := cmd.Wait()
-		if copyErr != nil {
-			_ = os.Remove(tmpLocal)
-			return nil, copyErr
-		}
-		if closeErr != nil {
-			_ = os.Remove(tmpLocal)
-			return nil, closeErr
-		}
-		if waitErr != nil {
-			_ = os.Remove(tmpLocal)
-			return nil, waitErr
+			var copyErr error
+			n, copyErr = io.Copy(f, reader)
+			if gz != nil {
+				_ = gz.Close()
+			}
+			closeErr := f.Close()
+			waitErr := cmd.Wait()
+			if copyErr != nil {
+				_ = os.Remove(tmpLocal)
+				return nil, copyErr
+			}
+			if closeErr != nil {
+				_ = os.Remove(tmpLocal)
+				return nil, closeErr
+			}
+			if waitErr != nil {
+				_ = os.Remove(tmpLocal)
+				return nil, waitErr
+			}
 		}
 		// If new post-close capture truncated early morning (>09:15:05 due to 1.6M TDX cap) and outPath already holds a contiguous/overlapping morning snapshot, stitch them losslessly!
 		if strings.HasSuffix(strings.ToLower(outPath), ".gz") && saveRes.FirstTime > "09:15:05" {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -100,8 +101,15 @@ func archiveCompanionBookGzip(c *Client, httpClient *http.Client, tdxKey, dateSt
 	q.Set("autoload", "1")
 	q.Set("format", "csv")
 
-	if vmName := findRunningWindowsVM(); vmName != "" {
+	vmName := findRunningWindowsVM()
+	isLocalWin := runtime.GOOS == "windows"
+	if vmName != "" || isLocalWin {
+		tmpLocal := outBookGzPath + ".tmp.gz"
+		_ = os.MkdirAll(filepath.Dir(outBookGzPath), 0755)
 		winTmp := `C:\Windows\Temp\tdx_l2_book.csv.gz`
+		if isLocalWin {
+			winTmp = tmpLocal
+		}
 		q.Set("save", winTmp)
 		resp, err := httpClient.Get(c.BaseURL + "/data/l2-book?" + q.Encode())
 		if err != nil {
@@ -129,9 +137,20 @@ func archiveCompanionBookGzip(c *Client, httpClient *http.Client, tdxKey, dateSt
 		if !res.OK {
 			return 0, 0, 0, 0, fmt.Errorf("%s", res.Err)
 		}
-		n, err := pullWinTempFileToLocal(vmName, winTmp, outBookGzPath)
-		if err != nil {
-			return 0, 0, 0, 0, err
+		var n int64
+		if isLocalWin {
+			if err := os.Rename(tmpLocal, outBookGzPath); err != nil {
+				_ = os.Remove(tmpLocal)
+				return 0, 0, 0, 0, err
+			}
+			if st, err := os.Stat(outBookGzPath); err == nil {
+				n = st.Size()
+			}
+		} else {
+			n, err = pullWinTempFileToLocal(vmName, winTmp, outBookGzPath)
+			if err != nil {
+				return 0, 0, 0, 0, err
+			}
 		}
 		return res.Written, res.LimitDown, res.LimitUp, n, nil
 	}
@@ -247,8 +266,15 @@ func archiveCompanionTicksGzip(c *Client, httpClient *http.Client, minP, maxP fl
 		q.Set("exclude_seq", strconv.FormatUint(uint64(exclSeq), 10))
 	}
 
-	if vmName := findRunningWindowsVM(); vmName != "" {
+	vmName := findRunningWindowsVM()
+	isLocalWin := runtime.GOOS == "windows"
+	if vmName != "" || isLocalWin {
+		tmpLocal := outTicksGzPath + ".tmp.gz"
+		_ = os.MkdirAll(filepath.Dir(outTicksGzPath), 0755)
 		winTmp := `C:\Windows\Temp\tdx_l2_ticks.csv.gz`
+		if isLocalWin {
+			winTmp = tmpLocal
+		}
 		q.Set("save", winTmp)
 		resp, err := httpClient.Get(c.BaseURL + "/data/l2-ticks?" + q.Encode())
 		if err != nil {
@@ -275,14 +301,25 @@ func archiveCompanionTicksGzip(c *Client, httpClient *http.Client, minP, maxP fl
 		if !res.OK {
 			return 0, "", "", 0, fmt.Errorf("%s", res.Err)
 		}
-		n, err := pullWinTempFileToLocal(vmName, winTmp, outTicksGzPath)
-		if err != nil {
-			return 0, "", "", 0, err
+		var n int64
+		if isLocalWin {
+			if err := os.Rename(tmpLocal, outTicksGzPath); err != nil {
+				_ = os.Remove(tmpLocal)
+				return 0, "", "", 0, err
+			}
+			if st, err := os.Stat(outTicksGzPath); err == nil {
+				n = st.Size()
+			}
+		} else {
+			n, err = pullWinTempFileToLocal(vmName, winTmp, outTicksGzPath)
+			if err != nil {
+				return 0, "", "", 0, err
+			}
 		}
 		return res.Written, res.FirstTime, res.LastTime, n, nil
 	}
 
-	return 0, "", "", 0, fmt.Errorf("requires running Windows VM")
+	return 0, "", "", 0, fmt.Errorf("requires running Windows VM or local Windows")
 }
 
 func shouldArchiveTicks(mode, tdxKey string) bool {

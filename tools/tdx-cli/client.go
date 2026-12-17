@@ -379,13 +379,11 @@ func (c *Client) LoadSymbols() (map[string]string, map[string]string) {
 		buf.WriteByte('\n')
 	}
 
-	cmd := exec.Command("iconv", "-c", "-f", "GB18030", "-t", "UTF-8")
-	cmd.Stdin = &buf
-	decoded, err := cmd.Output()
+	decoded, err := decodeGB18030(buf.Bytes())
 	if err != nil {
 		return keyToName, nameToKey
 	}
-	lines := strings.Split(string(decoded), "\n")
+	lines := strings.Split(decoded, "\n")
 	for i, e := range entries {
 		if i >= len(lines) {
 			break
