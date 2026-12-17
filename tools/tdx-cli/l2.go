@@ -20,7 +20,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -1304,17 +1303,6 @@ func cmdL2(c *Client, args []string) error {
 		fmt.Println("\n提示: 加 --serve 打开通达信风格 HTML 复盘页，或加 --out /tmp/l2.csv 导出全量 CSV。")
 	}
 	return nil
-}
-
-func isMountPoint(path, parent string) bool {
-	var st1, st2 syscall.Stat_t
-	if err := syscall.Stat(path, &st1); err != nil {
-		return false
-	}
-	if err := syscall.Stat(parent, &st2); err != nil {
-		return false
-	}
-	return st1.Dev != st2.Dev
 }
 
 func l2CacheDir() string {

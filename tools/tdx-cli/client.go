@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,9 @@ type Client struct {
 func DetectVMIP() (string, error) {
 	if env := strings.TrimSpace(os.Getenv("TDX_AGENT_HOST")); env != "" {
 		return env, nil
+	}
+	if runtime.GOOS == "windows" {
+		return "127.0.0.1", nil
 	}
 	out, err := exec.Command(prlctlBin, "list", "-a", "-f").Output()
 	if err != nil {
