@@ -5,24 +5,24 @@
 <title>A股短线人机协同策略驾驶舱 · TDX-Companion</title>
 <style>
   :root {
-    --bg: #07090d;
-    --panel: #0e131b;
-    --panel2: #141b26;
-    --border: #223044;
-    --text: #e2e8f0;
-    --muted: #8492a6;
-    --red: #ff4d4f;
-    --green: #22c55e;
-    --yellow: #facc15;
-    --cyan: #38bdf8;
-    --orange: #fb923c;
+    --bg: #f3f5f8;
+    --panel: #ffffff;
+    --panel2: #f8fafc;
+    --border: #dfe5ee;
+    --text: #1e293b;
+    --muted: #64748b;
+    --red: #dc2626;
+    --green: #15803d;
+    --yellow: #d97706;
+    --cyan: #0284c7;
+    --orange: #ea580c;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%;
     background: var(--bg);
     color: var(--text);
-    font-family: "Menlo", "Monaco", "PingFang SC", -apple-system, sans-serif;
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", "Menlo", sans-serif;
     font-size: 12px;
     overflow: hidden;
   }
@@ -34,14 +34,15 @@
 
   /* Global HUD */
   .hud {
-    height: 44px;
-    background: linear-gradient(90deg, #0d1320, #121826);
-    border-bottom: 1px solid #2a3950;
+    height: 46px;
+    background: #ffffff;
+    border-bottom: 1px solid #d5dde8;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 12px;
+    padding: 0 14px;
     gap: 10px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   }
   .hud-left, .hud-right {
     display: flex;
@@ -52,44 +53,46 @@
   .brand {
     font-size: 14px;
     font-weight: 700;
-    color: #facc15;
-    letter-spacing: 0.4px;
+    color: #0f172a;
+    letter-spacing: 0.3px;
   }
   .pill {
-    background: #172031;
-    border: 1px solid #2b3c54;
-    border-radius: 4px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
     padding: 3px 8px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    color: #0f172a;
   }
   .btn {
-    background: #1c2638;
-    color: #e2e8f0;
-    border: 1px solid #354764;
-    border-radius: 4px;
+    background: #ffffff;
+    color: #1e293b;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
     padding: 4px 10px;
     cursor: pointer;
     font-family: inherit;
     font-size: 12px;
     transition: all 0.12s;
   }
-  .btn:hover { background: #26354d; border-color: #557099; }
-  .btn-primary { background: #14532d; border-color: #22c55e; color: #dcfce7; font-weight: 600; }
-  .btn-primary:hover { background: #166534; }
-  .btn-cyan { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; font-weight: 600; }
-  .btn-cyan:hover { background: #075985; }
-  .btn-warn { background: #78350f; border-color: #f59e0b; color: #fef3c7; font-weight: 600; }
-  .btn-danger { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; font-weight: 600; }
-  .btn-danger:hover { background: #991b1b; }
-  .btn-xs { padding: 2px 6px; font-size: 11px; }
+  .btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+  .btn-primary { background: #16a34a; border-color: #15803d; color: #ffffff; font-weight: 600; }
+  .btn-primary:hover { background: #15803d; }
+  .btn-cyan { background: #0284c7; border-color: #0369a1; color: #ffffff; font-weight: 600; }
+  .btn-cyan:hover { background: #0369a1; }
+  .btn-warn { background: #fffbeb; border-color: #f59e0b; color: #b45309; font-weight: 600; }
+  .btn-warn:hover { background: #fef3c7; }
+  .btn-danger { background: #fef2f2; border-color: #ef4444; color: #b91c1c; font-weight: 600; }
+  .btn-danger:hover { background: #fee2e2; }
+  .btn-xs { padding: 2px 7px; font-size: 11px; }
 
   /* 3-Column Cockpit Grid */
   .main {
     display: grid;
-    grid-template-columns: 270px 1fr 340px;
-    height: calc(100vh - 44px);
+    grid-template-columns: 274px 1fr 346px;
+    height: calc(100vh - 46px);
     overflow: hidden;
   }
   .col {
@@ -101,11 +104,11 @@
   }
   .col:last-child { border-right: none; }
   .col-hdr {
-    padding: 8px 10px;
+    padding: 9px 12px;
     background: var(--panel2);
     border-bottom: 1px solid var(--border);
     font-weight: 700;
-    color: #cbd5e1;
+    color: #0f172a;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -114,64 +117,66 @@
   .scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 8px;
+    padding: 8px 10px;
+    background: #f8fafc;
   }
 
   /* Left Stock Pool */
   .add-box {
-    padding: 8px;
+    padding: 9px 10px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 6px;
-    background: #0b1018;
+    background: #ffffff;
   }
   .add-row { display: flex; gap: 5px; }
   input, select, textarea {
-    background: #070a10;
-    color: #f1f5f9;
-    border: 1px solid #30415c;
+    background: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
     border-radius: 4px;
-    padding: 4px 6px;
+    padding: 4px 7px;
     font-family: inherit;
     font-size: 12px;
     outline: none;
   }
-  input:focus, select:focus, textarea:focus { border-color: var(--cyan); }
+  input:focus, select:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.12); }
   .stock-card {
-    background: #111824;
-    border: 1px solid #223044;
-    border-radius: 6px;
-    padding: 8px 9px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    padding: 9px 10px;
     margin-bottom: 7px;
     cursor: pointer;
-    transition: border-color 0.12s, background 0.12s;
+    transition: border-color 0.12s, box-shadow 0.12s;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
-  .stock-card:hover { background: #162030; border-color: #3b5274; }
-  .stock-card.active { background: #172336; border-color: var(--cyan); box-shadow: inset 3px 0 0 var(--cyan); }
+  .stock-card:hover { border-color: #94a3b8; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06); }
+  .stock-card.active { background: #f0f9ff; border-color: var(--cyan); box-shadow: inset 3px 0 0 var(--cyan), 0 2px 6px rgba(2, 132, 199, 0.10); }
   .sc-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
-  .sc-name { font-size: 13px; font-weight: 700; color: #f8fafc; }
+  .sc-name { font-size: 13px; font-weight: 700; color: #0f172a; }
   .sc-code { font-size: 11px; color: var(--muted); margin-left: 4px; }
   .sc-px { font-size: 13px; font-weight: 700; }
   .sc-mid { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
   .badge {
     display: inline-block;
     padding: 1px 6px;
-    border-radius: 3px;
+    border-radius: 4px;
     font-size: 10px;
     font-weight: 600;
   }
-  .b-strat { background: #1e293b; color: #93c5fd; border: 1px solid #334155; }
-  .b-active { background: #14532d; color: #86efac; }
-  .b-def { background: #78350f; color: #fde68a; }
-  .b-kill { background: #7f1d1d; color: #fecaca; }
-  .b-pause { background: #334155; color: #cbd5e1; }
+  .b-strat { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .b-active { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+  .b-def { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+  .b-kill { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+  .b-pause { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
   .sc-bot { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 
   /* Center Stage */
   .stage-bar {
-    padding: 8px 12px;
-    background: #0d1420;
+    padding: 9px 14px;
+    background: #ffffff;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-wrap: wrap;
@@ -180,20 +185,21 @@
     gap: 8px;
   }
   .stage-title { display: flex; align-items: baseline; gap: 8px; }
-  .stage-title h2 { font-size: 16px; color: #fff; }
-  .stage-metrics { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+  .stage-title h2 { font-size: 16px; color: #0f172a; }
+  .stage-metrics { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; align-items: center; }
   .canvas-wrap {
     position: relative;
-    height: 310px;
-    min-height: 250px;
-    background: #080c12;
+    height: 315px;
+    min-height: 255px;
+    background: #ffffff;
     border-bottom: 1px solid var(--border);
   }
   #trackCanvas { width: 100%; height: 100%; display: block; }
   .replay-banner {
-    padding: 6px 12px;
-    background: #102033;
-    border-bottom: 1px solid #244061;
+    padding: 7px 14px;
+    background: #eff6ff;
+    border-bottom: 1px solid #bfdbfe;
+    color: #1e3a8a;
     font-size: 12px;
     display: none;
     align-items: center;
@@ -203,104 +209,111 @@
   .replay-banner.show { display: flex; }
 
   .l2-hud {
-    padding: 8px 12px;
-    background: #0d121b;
+    padding: 8px 14px;
+    background: #f8fafc;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
   .l2-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .hint-box {
-    background: #131c2b;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
     border-left: 3px solid var(--cyan);
-    padding: 5px 8px;
-    color: #cbd5e1;
+    border-radius: 4px;
+    padding: 6px 10px;
+    color: #1e293b;
     font-size: 12px;
   }
 
   .sub-tabs {
     display: flex;
-    background: var(--panel2);
+    background: #ffffff;
     border-bottom: 1px solid var(--border);
+    padding: 0 6px;
   }
   .sub-tab {
-    padding: 6px 12px;
+    padding: 7px 12px;
     cursor: pointer;
     color: var(--muted);
     border-bottom: 2px solid transparent;
     font-weight: 600;
   }
-  .sub-tab.active { color: #fff; border-bottom-color: var(--cyan); background: #182334; }
+  .sub-tab:hover { color: #0f172a; }
+  .sub-tab.active { color: #0284c7; border-bottom-color: #0284c7; background: #f8fafc; }
 
   .pending-card {
-    background: #1a1510;
-    border: 1px solid #d97706;
+    background: #fffbeb;
+    border: 1px solid #f59e0b;
     border-radius: 6px;
-    padding: 8px 10px;
-    margin-bottom: 7px;
+    padding: 9px 11px;
+    margin-bottom: 8px;
   }
-  .pending-card.buy { border-color: #22c55e; background: #0e1e15; }
-  .pending-card.sell { border-color: #ef4444; background: #211012; }
-  .pc-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-weight: 700; }
-  .pc-body { font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 6px; }
+  .pending-card.buy { border-color: #22c55e; background: #f0fdf4; }
+  .pending-card.sell { border-color: #ef4444; background: #fef2f2; }
+  .pc-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-weight: 700; color: #0f172a; }
+  .pc-body { font-size: 11px; color: #334155; line-height: 1.55; margin-bottom: 7px; }
   .pc-acts { display: flex; gap: 6px; }
 
-  .tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
-  .tbl th, .tbl td { padding: 5px 6px; border-bottom: 1px solid #1b2535; text-align: left; }
-  .tbl th { color: var(--muted); background: #0c1119; position: sticky; top: 0; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 11px; background: #ffffff; border-radius: 6px; overflow: hidden; }
+  .tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+  .tbl th { color: #475569; background: #f1f5f9; position: sticky; top: 0; font-weight: 600; }
 
   /* Right Config Panel */
   .form-sec {
-    background: #0c1119;
-    border: 1px solid #1e2a3d;
-    border-radius: 6px;
-    padding: 8px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    padding: 9px 10px;
     margin-bottom: 8px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
   }
   .form-sec-title {
     font-size: 11px;
     font-weight: 700;
-    color: var(--cyan);
-    margin-bottom: 6px;
+    color: #0369a1;
+    margin-bottom: 7px;
     display: flex;
     justify-content: space-between;
     align-items: center;
   }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .field { display: flex; flex-direction: column; gap: 2px; }
-  .field label { font-size: 10px; color: var(--muted); }
+  .field label { font-size: 10px; color: #475569; font-weight: 500; }
   .field input, .field select { width: 100%; }
-  .chk-row { display: flex; align-items: center; gap: 6px; font-size: 11px; margin-top: 4px; color: #cbd5e1; }
+  .chk-row { display: flex; align-items: center; gap: 6px; font-size: 11px; margin-top: 5px; color: #334155; }
   .chk-row input { width: auto; }
   .card-desc {
     font-size: 11px;
-    color: #94a3b8;
-    background: #111927;
-    border-radius: 4px;
-    padding: 5px 7px;
+    color: #334155;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    padding: 6px 8px;
     margin-top: 5px;
-    line-height: 1.45;
+    line-height: 1.5;
   }
   .log-item {
     font-size: 11px;
-    padding: 4px 0;
-    border-bottom: 1px dashed #1c2738;
-    line-height: 1.4;
+    padding: 5px 6px;
+    background: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    line-height: 1.45;
   }
   .toast {
     position: fixed;
     bottom: 16px;
     right: 18px;
-    background: #1e293b;
-    border: 1px solid var(--cyan);
-    color: #f8fafc;
-    padding: 8px 14px;
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #ffffff;
+    padding: 9px 15px;
     border-radius: 6px;
     font-size: 12px;
     display: none;
     z-index: 999;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
   }
 </style>
 </head>
@@ -693,6 +706,23 @@ function populateForm(s) {
   formDirty = false;
 }
 
+function lightTrackColor(c) {
+  const map = {
+    '#facc15': '#d97706',
+    '#38bdf8': '#0284c7',
+    '#4ade80': '#16a34a',
+    '#22c55e': '#15803d',
+    '#10b981': '#059669',
+    '#06b6d4': '#0891b2',
+    '#ff6b6b': '#dc2626',
+    '#ef4444': '#dc2626',
+    '#dc2626': '#b91c1c',
+    '#f59e0b': '#b45309',
+    '#f97316': '#c2410c'
+  };
+  return map[(c || '').toLowerCase()] || c || '#475569';
+}
+
 function drawLiveTrackCanvas(s) {
   const cvs = document.getElementById('trackCanvas');
   const dpr = window.devicePixelRatio || 1;
@@ -700,7 +730,7 @@ function drawLiveTrackCanvas(s) {
   cvs.width = W * dpr; cvs.height = H * dpr;
   const ctx = cvs.getContext('2d');
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = '#080c12';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
   const prices = [s.price, s.vwap, ...s.tracks.map(t => t.price)].filter(v => v > 0);
@@ -709,12 +739,12 @@ function drawLiveTrackCanvas(s) {
   const padP = Math.max((maxP - minP) * 0.14, s.price * 0.03);
   maxP += padP; minP -= padP;
 
-  const padL = 70, padR = 230, padT = 22, padB = 22;
+  const padL = 70, padR = 236, padT = 22, padB = 22;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const yOf = p => padT + (maxP - p) / (maxP - minP) * plotH;
 
   // Grid lines
-  ctx.strokeStyle = '#141d2b';
+  ctx.strokeStyle = '#eef2f6';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 5; i++) {
     const y = padT + (plotH / 5) * i;
@@ -729,13 +759,13 @@ function drawLiveTrackCanvas(s) {
   // Shaded sniper zone between IronFloor and AVWAP
   if (s.params.iron_floor > 0 && s.params.avwap_line > s.params.iron_floor) {
     const y1 = yOf(s.params.avwap_line), y2 = yOf(s.params.iron_floor);
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.10)';
+    ctx.fillStyle = 'rgba(22, 163, 74, 0.08)';
     ctx.fillRect(padL, y1, plotW, y2 - y1);
   }
   // Shaded kill zone below HardStop
   if (s.params.hard_stop > 0) {
     const yStop = yOf(s.params.hard_stop);
-    ctx.fillStyle = 'rgba(220, 38, 38, 0.10)';
+    ctx.fillStyle = 'rgba(220, 38, 38, 0.07)';
     ctx.fillRect(padL, yStop, plotW, padT + plotH - yStop);
   }
 
@@ -743,41 +773,42 @@ function drawLiveTrackCanvas(s) {
   let usedY = [];
   s.tracks.forEach(t => {
     const y = yOf(t.price);
+    const col = lightTrackColor(t.color);
     ctx.save();
-    ctx.strokeStyle = t.color || '#94a3b8';
+    ctx.strokeStyle = col;
     ctx.lineWidth = (t.kind === 'vwap' || t.kind === 'floor' || t.kind === 'stop') ? 1.8 : 1.2;
     if (t.kind !== 'vwap') ctx.setLineDash([5, 4]);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
     ctx.restore();
 
-    // Prevent label overlap on right side
     let ly = y;
     for (const uy of usedY) {
-      if (Math.abs(ly - uy) < 14) ly = uy + 14;
+      if (Math.abs(ly - uy) < 15) ly = uy + 15;
     }
     usedY.push(ly);
 
     const diffPct = s.price > 0 ? ((t.price / s.price - 1) * 100) : 0;
     const diffStr = (diffPct >= 0 ? '+' : '') + diffPct.toFixed(1) + '%';
-    ctx.fillStyle = t.color || '#cbd5e1';
-    ctx.font = '11px Menlo, PingFang SC, sans-serif';
+    ctx.fillStyle = col;
+    ctx.font = '600 11px Menlo, PingFang SC, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(`${t.price.toFixed(2)} (${diffStr})  ${t.label}`, W - padR + 8, ly + 4);
   });
 
-  // Draw current price marker bar + glowing dot
+  // Draw current price marker bar + crisp label pill
   if (s.price > 0) {
     const cy = yOf(s.price);
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(W - padR, cy); ctx.stroke();
 
-    ctx.fillStyle = s.pct >= 0 ? '#ff4d4f' : '#22c55e';
-    ctx.beginPath(); ctx.arc(padL + plotW * 0.5, cy, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#fff';
+    const dotCol = s.pct >= 0 ? '#dc2626' : '#15803d';
+    ctx.fillStyle = dotCol;
+    ctx.beginPath(); ctx.arc(padL + plotW * 0.5, cy, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 12px Menlo, PingFang SC';
     ctx.textAlign = 'center';
-    ctx.fillText(`● 现价 ${s.price.toFixed(2)} (${s.pct>=0?'+':''}${s.pct.toFixed(2)}%)`, padL + plotW * 0.5, cy - 11);
+    ctx.fillText(`● 现价 ${s.price.toFixed(2)} (${s.pct>=0?'+':''}${s.pct.toFixed(2)}%)`, padL + plotW * 0.5, cy - 10);
   }
 }
 
@@ -788,7 +819,7 @@ function drawReplayCanvas(rep) {
   cvs.width = W * dpr; cvs.height = H * dpr;
   const ctx = cvs.getContext('2d');
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = '#080c12';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
   const pts = rep.points || [];
@@ -804,7 +835,7 @@ function drawReplayCanvas(rep) {
   const yOf = p => padT + (maxP - p) / (maxP - minP) * plotH;
 
   // Grid & preClose
-  ctx.strokeStyle = '#151f2e';
+  ctx.strokeStyle = '#eef2f6';
   for (let i = 0; i <= 4; i++) {
     const y = padT + (plotH / 4) * i;
     const pv = maxP - (maxP - minP) * (i / 4);
@@ -813,19 +844,19 @@ function drawReplayCanvas(rep) {
     ctx.fillText(pv.toFixed(2), padL - 6, y + 3);
   }
   if (rep.pre_close >= minP && rep.pre_close <= maxP) {
-    ctx.save(); ctx.strokeStyle = '#475569'; ctx.setLineDash([3,3]);
+    ctx.save(); ctx.strokeStyle = '#94a3b8'; ctx.setLineDash([3,3]);
     ctx.beginPath(); ctx.moveTo(padL, yOf(rep.pre_close)); ctx.lineTo(W - padR, yOf(rep.pre_close)); ctx.stroke();
     ctx.restore();
   }
 
-  // VWAP yellow curve
-  ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.4;
+  // VWAP amber curve
+  ctx.strokeStyle = '#d97706'; ctx.lineWidth = 1.6;
   ctx.beginPath();
   pts.forEach((p, i) => { i === 0 ? ctx.moveTo(xOf(i), yOf(p.vwap)) : ctx.lineTo(xOf(i), yOf(p.vwap)); });
   ctx.stroke();
 
-  // Price white/cyan curve
-  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.8;
+  // Price blue curve
+  ctx.strokeStyle = '#0284c7'; ctx.lineWidth = 2.0;
   ctx.beginPath();
   pts.forEach((p, i) => { i === 0 ? ctx.moveTo(xOf(i), yOf(p.price)) : ctx.lineTo(xOf(i), yOf(p.price)); });
   ctx.stroke();
@@ -837,11 +868,12 @@ function drawReplayCanvas(rep) {
     const mm = tr.time.slice(0, 5);
     const idx = timeIdx[mm] !== undefined ? timeIdx[mm] : 0;
     const x = xOf(idx), y = yOf(tr.price);
-    ctx.fillStyle = tr.side === 'BUY' ? '#22c55e' : (tr.side === 'SELL' ? '#ff4d4f' : '#f59e0b');
-    ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 10px Menlo'; ctx.textAlign = 'center';
+    const col = tr.side === 'BUY' ? '#16a34a' : (tr.side === 'SELL' ? '#dc2626' : '#d97706');
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = col; ctx.font = 'bold 11px Menlo'; ctx.textAlign = 'center';
     const lbl = tr.side === 'BUY' ? 'B' : (tr.side === 'SELL' ? 'S' : '🚫');
-    ctx.fillText(lbl, x, y - 8);
+    ctx.fillText(lbl, x, y - 9);
   });
 
   // X-axis time labels
@@ -890,7 +922,7 @@ function renderSubContent(cur) {
     wrap.innerHTML = `<table class="tbl"><thead><tr><th>轨道名称</th><th>触发价</th><th>距现价</th><th>说明</th></tr></thead><tbody>` +
       cur.tracks.map(t => {
         const dp = cur.price > 0 ? ((t.price/cur.price - 1)*100) : 0;
-        return `<tr><td style="color:${t.color};font-weight:600;">${t.label}</td><td><b>${t.price.toFixed(2)}</b></td><td>${fmtPct(dp)}</td><td class="c-muted">${t.note||''}</td></tr>`;
+        return `<tr><td style="color:${lightTrackColor(t.color)};font-weight:600;">${t.label}</td><td><b>${t.price.toFixed(2)}</b></td><td>${fmtPct(dp)}</td><td class="c-muted">${t.note||''}</td></tr>`;
       }).join('') + '</tbody></table>';
   } else if (activeSubTab === 'replayTrades') {
     if (!replayData || !replayData.trades || !replayData.trades.length) {
