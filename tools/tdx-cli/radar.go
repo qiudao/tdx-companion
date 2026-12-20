@@ -315,6 +315,8 @@ type RadarEngine struct {
 	liveSignals   []RadarSignal
 	cooldowns     map[string]int // signalKey -> lastTimeSec
 	replayCache   map[string]*ReplayDataset
+	lastLiveSnap  *RadarStateResp
+	lastLiveAt    time.Time
 }
 
 func NewRadarEngine(c *Client) *RadarEngine {
@@ -1293,7 +1295,7 @@ func (re *RadarEngine) LiveSnapshot() RadarStateResp {
 	sigsCopy := append([]RadarSignal(nil), re.liveSignals...)
 	re.mu.Unlock()
 
-	return RadarStateResp{
+	res := RadarStateResp{
 		OK:          true,
 		Mode:        "live",
 		ClockTime:   secSince0600ToClock(clockSec),
@@ -1308,6 +1310,12 @@ func (re *RadarEngine) LiveSnapshot() RadarStateResp {
 		Signals:     sigsCopy,
 		ReplayDates: listArchivedDates(),
 	}
+	re.mu.Lock()
+	resCopy := res
+	re.lastLiveSnap = &resCopy
+	re.lastLiveAt = time.Now()
+	re.mu.Unlock()
+	return res
 }
 
 func listArchivedDates() []string {
@@ -1861,7 +1869,7 @@ func (re *RadarEngine) BacktestDay(dateStr, stockName string) ([]RadarSignal, in
 }
 
 // registerRadarRoutes attaches /api/radar/* endpoints to the L2 web console mux (port 19878).
-func registerRadarRoutes(mux *http.ServeMux, c *Client) {
+func registerRadarRoutes(mux *http.ServeMux, c *Client) *RadarEngine {
 	eng := NewRadarEngine(c)
 
 	mux.HandleFunc("/api/radar/state", func(w http.ResponseWriter, r *http.Request) {
@@ -1934,6 +1942,7 @@ func registerRadarRoutes(mux *http.ServeMux, c *Client) {
 			"signals":    sigs,
 		})
 	})
+	return eng
 }
 
 func cmdRadar(c *Client, args []string) error {

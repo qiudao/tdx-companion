@@ -27,6 +27,9 @@ import (
 //go:embed l2_viewer.html
 var l2ViewerHTML []byte
 
+//go:embed cockpit.html
+var cockpitHTML []byte
+
 func findRunningWindowsVM() string {
 	out, err := exec.Command("/usr/local/bin/prlctl", "list", "-a", "-f").Output()
 	if err != nil {
@@ -1378,7 +1381,8 @@ func saveL2CacheIfLarger(stock string, gzBytes []byte) string {
 func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	httpClient := &http.Client{Timeout: 300 * time.Second}
 	mux := http.NewServeMux()
-	registerRadarRoutes(mux, c)
+	radarEng := registerRadarRoutes(mux, c)
+	registerCockpitRoutes(mux, c, radarEng)
 	mux.HandleFunc("/api/switch", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		key := strings.TrimSpace(r.URL.Query().Get("key"))

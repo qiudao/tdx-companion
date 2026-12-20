@@ -902,6 +902,7 @@
     <button class="tab-btn active" data-tab="l2">📋 逐笔委托</button>
     <button class="tab-btn" data-tab="fs">📈 分时回放</button>
     <button class="tab-btn" data-tab="radar">🎯 实时策略雷达</button>
+    <button class="tab-btn" data-tab="cockpit">🕹️ 策略驾驶舱</button>
   </div>
   <span class="sep">|</span>
   <button class="btn btn-primary" id="btnSync" title="从通达信内存拉取并自动本地缓存">⚡ 同步通达信</button>
@@ -1230,6 +1231,11 @@
       <div class="rd-scroll" id="rdSigFeed"></div>
     </div>
   </div>
+</div>
+
+<!-- Strategy Cockpit embedded workspace -->
+<div id="cockpitWorkspace" style="display:none;width:100%;height:calc(100vh - 36px);overflow:hidden;">
+  <iframe id="cockpitIframe" style="width:100%;height:100%;border:none;background:#07090d;"></iframe>
 </div>
 
 <!-- Bottom playback control bar -->
@@ -2534,14 +2540,23 @@ document.getElementById('mainTabs').addEventListener('click', (e) => {
   document.getElementById('l2Workspace').style.display = tab === 'l2' ? 'flex' : 'none';
   document.getElementById('fsWorkspace').classList.toggle('show', tab === 'fs');
   document.getElementById('radarWorkspace').classList.toggle('show', tab === 'radar');
-  document.getElementById('statsBar').style.display = tab === 'radar' ? 'none' : 'flex';
-  document.getElementById('bottomPlaybar').style.display = tab === 'radar' ? 'none' : 'flex';
+  const ckWrap = document.getElementById('cockpitWorkspace');
+  if (ckWrap) {
+    ckWrap.style.display = tab === 'cockpit' ? 'flex' : 'none';
+    if (tab === 'cockpit') {
+      const ifr = document.getElementById('cockpitIframe');
+      if (ifr && !ifr.dataset.loaded) { ifr.src = '/cockpit'; ifr.dataset.loaded = '1'; }
+    }
+  }
+  const hideBars = (tab === 'radar' || tab === 'cockpit');
+  document.getElementById('statsBar').style.display = hideBars ? 'none' : 'flex';
+  document.getElementById('bottomPlaybar').style.display = hideBars ? 'none' : 'flex';
   if (tab === 'radar') {
     startRadarLoop();
   } else {
     stopRadarLoop();
     if (tab === 'fs') renderIntraday();
-    else { render(); renderAnalysis(); }
+    else if (tab === 'l2') { render(); renderAnalysis(); }
   }
 });
 
