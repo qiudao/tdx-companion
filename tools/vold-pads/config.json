@@ -1,0 +1,30 @@
+{
+  "bridge_target": "192.168.1.5:19879",
+  "l2_boards_slot": "zbsc",
+  "l2_boards_cmd": ".004",
+  "l2_boards_stocks": [
+    { "key": "0_002268", "name": "电科网安" },
+    { "key": "0_000158", "name": "常山北明" },
+    { "key": "1_600410", "name": "华胜天成" },
+    { "key": "0_300502", "name": "新易盛" },
+    { "key": "0_300308", "name": "中际旭创" },
+    { "key": "0_002384", "name": "东山精密" },
+    { "key": "1_600839", "name": "四川长虹" },
+    { "key": "1_603009", "name": "北特科技" },
+    { "key": "0_300394", "name": "天孚通信" },
+    { "key": "0_002261", "name": "拓维信息" }
+  ],
+  "l2_boards_right_reserve": { "key": "0_000062", "name": "深圳华强" },
+  "custom_blocks_from_mark": [
+    { "name": "机器人",    "code": "JQR",  "tags": ["机器人"] },
+    { "name": "华为",      "code": "HW",   "tags": ["华为"] },
+    { "name": "国产算力",  "code": "GCSL", "tags": ["国产算力", "deepseek"] },
+    { "name": "化工",      "code": "HG",   "tags": ["化工"] },
+    { "name": "物理AI",    "code": "WLAI", "tags": ["物理AI", "物理AI采集", "物理AI视觉"] },
+    { "name": "量子",      "code": "LZ",   "tags": ["量子"] },
+    { "name": "金字辈",    "code": "JZB",  "tags": ["金字辈"] },
+    { "name": "PCB光通信", "code": "PCBG", "tags": ["pcb", "光通信"] },
+    { "name": "低空",      "code": "DK",   "tags": ["低空"] },
+    { "name": "AI安全",    "code": "AIAQ", "tags": ["AI安全", "存储", "收购存储"] }
+  ]
+}
