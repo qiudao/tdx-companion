@@ -55,10 +55,14 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_watchlistQuoteTimer, &QTimer::timeout, this, &MainWindow::onRefreshAllWatchlist);
     m_watchlistQuoteTimer->start();
 
-    m_limitUpTimer->setInterval(15000);
+    m_limitUpTimer->setInterval(20000);
     connect(m_limitUpTimer, &QTimer::timeout, this, [this]() {
-        if (m_limitUpMode) m_bridge->fetchLimitUpSnapshot();
+        if (m_limitUpMode || m_limitUpHudEnabled) {
+            const QString dt = m_limitUpHud ? m_limitUpHud->selectedDate() : QString();
+            m_bridge->fetchLimitUpSnapshot(QStringLiteral("http://127.0.0.1:18900/api/limit-up"), dt);
+        }
     });
+    m_limitUpTimer->start();
 
     auto *scLimitUp = new QShortcut(QKeySequence("Ctrl+L"), this);
     connect(scLimitUp, &QShortcut::activated, this, [this]() {
@@ -86,12 +90,35 @@ MainWindow::MainWindow(QWidget *parent)
         m_btnFrameless->setChecked(!m_btnFrameless->isChecked());
     });
 
-    // Pure click-through top-left deviation HUD + independent bottom-right floating menu button
+    // Pure click-through top-left deviation HUD + interactive same-sector limit-up HUD + bottom-right menu button
     m_hud = new HudOverlay(nullptr);
     connect(m_hud, &HudOverlay::deviationUpdated, this, [this](const QString &key) {
         if (!m_limitUpMode && m_peerQuotes.contains(key)) {
             rebuildPeerTable();
         }
+        if (m_limitUpHud) {
+            m_limitUpHud->refreshDeviationBadges();
+        }
+    });
+
+    m_limitUpHud = new LimitUpHudPanel(m_hud, nullptr);
+    connect(m_limitUpHud, &LimitUpHudPanel::stockClicked, this, [this](const QString &key) {
+        switchToPeer(key);
+    });
+    connect(m_limitUpHud, &LimitUpHudPanel::addToWatchlistRequested, this,
+            [this](const QString &key, const QString &name, const QString &plate) {
+        addStockToWatchlistWithCategory(key, name, plate);
+    });
+    connect(m_limitUpHud, &LimitUpHudPanel::dateChanged, this, [this](const QString &dateStr) {
+        m_bridge->fetchLimitUpSnapshot(QStringLiteral("http://127.0.0.1:18900/api/limit-up"), dateStr);
+    });
+    connect(m_limitUpHud, &LimitUpHudPanel::refreshRequested, this, [this]() {
+        const QString dt = m_limitUpHud ? m_limitUpHud->selectedDate() : QString();
+        m_bridge->fetchLimitUpSnapshot(QStringLiteral("http://127.0.0.1:18900/api/limit-up"), dt);
+    });
+    connect(m_limitUpHud, &LimitUpHudPanel::hideRequested, this, [this]() {
+        m_limitUpHudEnabled = false;
+        syncVisibilityWithTdxForeground();
     });
 
     m_floatBtn = new FloatingMenuButton(nullptr);
@@ -117,6 +144,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_hud->show();
             MacForegroundWatcher::setWindowFloating(m_hud, m_alwaysOnTop, true);
         }
+        if (m_limitUpHud && m_limitUpHudEnabled && m_tdxInKlineView) {
+            m_limitUpHud->show();
+            MacForegroundWatcher::setWindowFloating(m_limitUpHud, m_alwaysOnTop, true);
+        }
     }
 
     auto *scHud = new QShortcut(QKeySequence("Ctrl+U"), this);
@@ -127,6 +158,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(scHudAlpha, &QShortcut::activated, this, [this]() {
         if (m_hud) {
             m_hud->cycleOpacity();
+            if (m_limitUpHud) m_limitUpHud->setHudOpacity(m_hud->hudOpacity());
             m_statusLbl->setText("HUD 透明度: " + m_hud->opacityLabel());
         }
     });
@@ -143,6 +175,7 @@ MainWindow::MainWindow(QWidget *parent)
                 m_hud->prewarmWatchlist(m_bridge->watchlistKeys());
             }
             onRefreshAllWatchlist();
+            m_bridge->fetchLimitUpSnapshot();
             m_statusLbl->setText(QString("就绪 · 自选%1只 · ⌘B切无框").arg(m_bridge->watchlistCount()));
         } else {
             m_statusLbl->setText("错误: " + err);
@@ -468,6 +501,15 @@ void MainWindow::syncVisibilityWithTdxForeground() {
             if (m_hud->isVisible()) m_hud->hide();
         }
     }
+    if (m_limitUpHud) {
+        const bool shouldShowLuHud = m_hudEnabled && m_limitUpHudEnabled && m_tdxFrontmost && m_tdxInKlineView;
+        if (shouldShowLuHud) {
+            if (!m_limitUpHud->isVisible()) m_limitUpHud->show();
+            MacForegroundWatcher::setWindowFloating(m_limitUpHud, m_alwaysOnTop, true);
+        } else {
+            if (m_limitUpHud->isVisible()) m_limitUpHud->hide();
+        }
+    }
     if (m_floatBtn) {
         if (m_tdxFrontmost) {
             if (!m_floatBtn->isVisible()) m_floatBtn->show();
@@ -493,6 +535,7 @@ void MainWindow::syncVisibilityWithTdxForeground() {
 void MainWindow::onToggleAlwaysOnTop(bool checked) {
     m_alwaysOnTop = checked;
     if (m_hud) m_hud->setAlwaysOnTop(checked);
+    if (m_limitUpHud) m_limitUpHud->setAlwaysOnTop(checked);
     applyWindowFlags();
     syncVisibilityWithTdxForeground();
 }
@@ -543,6 +586,11 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         m_hud->deleteLater();
         m_hud = nullptr;
     }
+    if (m_limitUpHud) {
+        m_limitUpHud->close();
+        m_limitUpHud->deleteLater();
+        m_limitUpHud = nullptr;
+    }
     if (m_floatBtn) {
         m_floatBtn->close();
         m_floatBtn->deleteLater();
@@ -589,6 +637,9 @@ void MainWindow::onForceSyncCache() {
 void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &stockName) {
     m_activeStockKey = stockKey;
     m_stockTitleLbl->setText(QString("%1 %2").arg(stockName, stockKey.mid(1)));
+    if (m_limitUpHud) {
+        m_limitUpHud->setActiveStock(stockKey, stockName);
+    }
 
     if (m_limitUpMode) {
         if (stockKey == m_selfSwitchedKey) m_selfSwitchedKey.clear();
@@ -922,6 +973,9 @@ void MainWindow::onToggleLimitUpMode(bool checked) {
 
 void MainWindow::onLimitUpSnapshotReady(const LimitUpSnapshot &snap) {
     m_limitUpSnap = snap;
+    if (m_limitUpHud) {
+        m_limitUpHud->setLimitUpSnapshot(snap);
+    }
     if (!m_limitUpMode) return;
     rebuildLimitUpTable();
     const QString src = snap.fromHub ? "tdx-hub" : "东财直连";
@@ -1627,6 +1681,17 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
         ? QString()
         : (m_bridge->stockName(m_activeStockKey).isEmpty() ? m_activeStockKey.mid(1) : m_bridge->stockName(m_activeStockKey));
 
+    // 0. 同板块涨停复盘 HUD 悬浮卡开关
+    if (m_limitUpHud) {
+        menu.addAction(m_limitUpHudEnabled ? "隐藏同板块涨停 HUD" : "显示同板块涨停 HUD", [this]() {
+            m_limitUpHudEnabled = !m_limitUpHudEnabled;
+            if (m_limitUpHudEnabled && m_limitUpSnap.ztList.isEmpty()) {
+                m_bridge->fetchLimitUpSnapshot();
+            }
+            syncVisibilityWithTdxForeground();
+        });
+    }
+
     // 1. 实时涨停 / 连板梯队抽屉
     const bool luShowing = m_drawerOpen && isVisible() && m_limitUpMode;
     menu.addAction(luShowing ? "收起实时涨停榜" : "实时涨停 / 连板梯队", [this, luShowing]() {
@@ -1667,6 +1732,7 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
     if (m_hud) {
         menu.addAction(QString("切换透明度 [%1]").arg(m_hud->opacityLabel()), [this]() {
             m_hud->cycleOpacity();
+            if (m_limitUpHud) m_limitUpHud->setHudOpacity(m_hud->hudOpacity());
         });
     }
     menu.addAction("退出伴侣", [this]() {
@@ -1675,6 +1741,11 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
             m_hud->close();
             m_hud->deleteLater();
             m_hud = nullptr;
+        }
+        if (m_limitUpHud) {
+            m_limitUpHud->close();
+            m_limitUpHud->deleteLater();
+            m_limitUpHud = nullptr;
         }
         if (m_floatBtn) {
             m_floatBtn->close();

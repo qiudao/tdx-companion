@@ -28,6 +28,8 @@ set(PROJECT_SOURCES
     tdxbridge.cpp
     hudoverlay.h
     hudoverlay.cpp
+    limituphudpanel.h
+    limituphudpanel.cpp
     mainwindow.h
     mainwindow.cpp
 )

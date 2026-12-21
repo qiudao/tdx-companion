@@ -32,6 +32,7 @@ struct LimitUpItem {
     QString firstTime;    // HH:MM:SS
     int zbc = 0;          // 炸板次数 or 连续跌停天数
     QString plate;
+    QStringList otherPlates;
     QString reason;
 };
 
@@ -84,8 +85,9 @@ public:
     // Fetch live quotes for a list of 7-char stock keys
     void fetchQuotes(const QStringList &keys, int requestToken);
 
-    // Fetch real-time limit-up / broken / limit-down snapshot (prefers local tdx-hub, falls back to Eastmoney)
-    void fetchLimitUpSnapshot(const QString &hubUrl = QStringLiteral("http://127.0.0.1:18900/api/limit-up"));
+    // Fetch real-time or historical limit-up / broken / limit-down snapshot (prefers local tdx-hub for today, falls back to Eastmoney)
+    void fetchLimitUpSnapshot(const QString &hubUrl = QStringLiteral("http://127.0.0.1:18900/api/limit-up"),
+                              const QString &dateStr = QString());
 
 signals:
     void activeStockDetected(const QString &stockKey, const QString &stockName);
@@ -95,7 +97,7 @@ signals:
     void statusMessage(const QString &msg);
 
 private:
-    void fetchLimitUpFallbackEastmoney();
+    void fetchLimitUpFallbackEastmoney(const QString &dateStr = QString(), int backtrackLeft = 4);
     static QString codeToTdxKey(const QString &code);
     bool detectVmIp();
     bool syncFilesViaHttp(const QString &cacheDir, QString &errMsg);

@@ -10,6 +10,7 @@
 #include <QNetworkAccessManager>
 #include "tdxbridge.h"
 #include "hudoverlay.h"
+#include "limituphudpanel.h"
 #include "macwindowhelper.h"
 
 class MainWindow : public QMainWindow {
@@ -80,6 +81,7 @@ private:
     TdxBridge *m_bridge = nullptr;
     QNetworkAccessManager *m_hotNam = nullptr;
     HudOverlay *m_hud = nullptr;
+    LimitUpHudPanel *m_limitUpHud = nullptr;
     FloatingMenuButton *m_floatBtn = nullptr;
     MacForegroundWatcher *m_fgWatcher = nullptr;
     QTimer *m_autoTimer = nullptr;
@@ -112,6 +114,7 @@ private:
     bool m_alwaysOnTop = true;
     bool m_frameless = false;
     bool m_hudEnabled = true;
+    bool m_limitUpHudEnabled = true;
     bool m_drawerOpen = false;
     bool m_quitting = false;
     bool m_tdxFrontmost = true;

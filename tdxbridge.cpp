@@ -516,7 +516,13 @@ QString TdxBridge::codeToTdxKey(const QString &code) {
     return "0" + c;
 }
 
-void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
+void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl, const QString &dateStr) {
+    // If a specific historical date is requested, query Eastmoney directly
+    if (!dateStr.isEmpty()) {
+        fetchLimitUpFallbackEastmoney(dateStr, 0);
+        return;
+    }
+
     QNetworkRequest req{QUrl(hubUrl)};
     req.setTransferTimeout(2500);
     req.setRawHeader("User-Agent", "tdx-companion");
@@ -526,12 +532,12 @@ void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
         const QByteArray raw = reply->readAll();
         reply->deleteLater();
         if (err != QNetworkReply::NoError || raw.isEmpty()) {
-            fetchLimitUpFallbackEastmoney();
+            fetchLimitUpFallbackEastmoney(QString(), 4);
             return;
         }
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
         if (!doc.isObject()) {
-            fetchLimitUpFallbackEastmoney();
+            fetchLimitUpFallbackEastmoney(QString(), 4);
             return;
         }
         const QJsonObject root = doc.object();
@@ -576,6 +582,10 @@ void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
             it.firstTime = o.value("first_time").toString();
             it.zbc = o.value("zbc").toInt();
             it.plate = o.value("primary_plate").toString();
+            for (const QJsonValue &op : o.value("other_plates").toArray()) {
+                const QString opStr = op.toString().trimmed();
+                if (!opStr.isEmpty() && opStr != it.plate) it.otherPlates.append(opStr);
+            }
             it.reason = o.value("reason").toString();
             if (!it.key.isEmpty()) snap.ztList.append(it);
         }
@@ -607,12 +617,23 @@ void TdxBridge::fetchLimitUpSnapshot(const QString &hubUrl) {
             it.plate = o.value("plate").toString();
             if (!it.key.isEmpty()) snap.dtList.append(it);
         }
+        if (snap.ztList.isEmpty()) {
+            fetchLimitUpFallbackEastmoney(QString(), 4);
+            return;
+        }
         emit limitUpSnapshotReady(snap);
     });
 }
 
-void TdxBridge::fetchLimitUpFallbackEastmoney() {
-    const QString dStr = QDate::currentDate().toString("yyyyMMdd");
+void TdxBridge::fetchLimitUpFallbackEastmoney(const QString &dateStr, int backtrackLeft) {
+    QDate targetDate = dateStr.size() == 8 ? QDate::fromString(dateStr, "yyyyMMdd") : QDate::currentDate();
+    if (!targetDate.isValid()) targetDate = QDate::currentDate();
+    if (dateStr.isEmpty()) {
+        // Before 09:26 on a weekday or on Sat/Sun, auto-step back to latest trading day
+        if (targetDate.dayOfWeek() == 6) targetDate = targetDate.addDays(-1);
+        else if (targetDate.dayOfWeek() == 7) targetDate = targetDate.addDays(-2);
+    }
+    const QString dStr = targetDate.toString("yyyyMMdd");
     const QString ztUrl = QString(
         "https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989"
         "&dpt=wz.ztzt&Pageindex=0&pagesize=300&sort=fbt:asc&date=%1").arg(dStr);
@@ -622,7 +643,7 @@ void TdxBridge::fetchLimitUpFallbackEastmoney() {
     req.setRawHeader("User-Agent", "Mozilla/5.0");
     req.setRawHeader("Referer", "https://quote.eastmoney.com/");
     QNetworkReply *reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, dStr]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, dStr, targetDate, backtrackLeft]() {
         const QByteArray raw = reply->readAll();
         reply->deleteLater();
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
@@ -630,6 +651,12 @@ void TdxBridge::fetchLimitUpFallbackEastmoney() {
 
         const QJsonObject data = doc.object().value("data").toObject();
         const QJsonArray pool = data.value("pool").toArray();
+        if (pool.isEmpty() && backtrackLeft > 0) {
+            QDate prev = targetDate.addDays(-1);
+            while (prev.dayOfWeek() >= 6) prev = prev.addDays(-1);
+            fetchLimitUpFallbackEastmoney(prev.toString("yyyyMMdd"), backtrackLeft - 1);
+            return;
+        }
 
         LimitUpSnapshot snap;
         snap.fromHub = false;
@@ -667,7 +694,7 @@ void TdxBridge::fetchLimitUpFallbackEastmoney() {
             it.zbc = o.value("zbc").toInt();
             it.plate = o.value("hybk").toString();
             if (it.plate.isEmpty()) it.plate = QStringLiteral("其他");
-            it.reason = QStringLiteral("东财直连（启动本地 tdx-hub 可显示选股宝题材原因与炸板/跌停池）");
+            it.reason = QStringLiteral("东财行业：%1（启动本地 tdx-hub 可叠加选股宝涨停原因）").arg(it.plate);
             if (!it.key.isEmpty()) {
                 snap.ztList.append(it);
                 plateCnt[it.plate]++;
@@ -683,8 +710,43 @@ void TdxBridge::fetchLimitUpFallbackEastmoney() {
         for (auto it = plateCnt.begin(); it != plateCnt.end(); ++it) pvec.append({it.key(), it.value()});
         std::sort(pvec.begin(), pvec.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
         for (const auto &p : pvec) snap.topPlates.append(QString("%1 (%2)").arg(p.first).arg(p.second));
-
         snap.ztCount = snap.ztList.size();
-        emit limitUpSnapshotReady(snap);
+
+        // Also fetch Eastmoney broken-board pool (getTopicZBPool) so同板块炸板雷区 always works!
+        const QString zbUrl = QString(
+            "https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9cbfc24409ed989"
+            "&dpt=wz.ztzt&Pageindex=0&pagesize=300&sort=amount:desc&date=%1").arg(snap.tradeDate);
+        QNetworkRequest reqZb{QUrl(zbUrl)};
+        reqZb.setTransferTimeout(5000);
+        reqZb.setRawHeader("User-Agent", "Mozilla/5.0");
+        reqZb.setRawHeader("Referer", "https://quote.eastmoney.com/");
+        QNetworkReply *rZb = m_nam->get(reqZb);
+        connect(rZb, &QNetworkReply::finished, this, [this, rZb, snap]() mutable {
+            const QByteArray rawZb = rZb->readAll();
+            rZb->deleteLater();
+            const QJsonDocument docZb = QJsonDocument::fromJson(rawZb);
+            if (docZb.isObject()) {
+                const QJsonArray zbPool = docZb.object().value("data").toObject().value("pool").toArray();
+                for (const QJsonValue &v : zbPool) {
+                    const QJsonObject o = v.toObject();
+                    LimitUpItem it;
+                    it.code = o.value("c").toString();
+                    it.key = codeToTdxKey(it.code);
+                    it.name = o.value("n").toString().trimmed();
+                    it.price = o.value("p").toDouble() / 1000.0;
+                    it.pct = o.value("zdp").toDouble();
+                    it.amountYi = o.value("amount").toDouble() / 1e8;
+                    it.hs = o.value("hs").toDouble();
+                    it.zbc = qMax(1, o.value("zbc").toInt(1));
+                    it.plate = o.value("hybk").toString();
+                    if (it.plate.isEmpty()) it.plate = QStringLiteral("其他");
+                    if (!it.key.isEmpty()) snap.zbList.append(it);
+                }
+            }
+            snap.zbCount = snap.zbList.size();
+            const int denom = snap.ztCount + snap.zbCount;
+            snap.sealRate = denom > 0 ? (snap.ztCount * 100.0 / denom) : 0.0;
+            emit limitUpSnapshotReady(snap);
+        });
     });
 }
