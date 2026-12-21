@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-const agentVersion = "2.6.6"
+const agentVersion = "2.7.0"
 
 var startTime = time.Now()
 
@@ -235,6 +235,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		"tdx_stock":        extractStockName(title),
 		"lday_latest_date": latestDate,
 		"lday_updated_at":  modTime.Format(time.RFC3339),
+		"bridge":           getReverseBridgeStatus(),
 	})
 }
 
@@ -245,6 +246,7 @@ func main() {
 	procSetThreadExecutionState.Call(0x80000003) // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
 
 	startHongjingRegisterLoop("tdx", agentVersion, 19876)
+	startReverseBridgeLoop("127.0.0.1:19876")
 	mux := http.NewServeMux()
 	// Hongjing plugin endpoint
 	mux.HandleFunc("/message", handleHongjingMessage)
@@ -267,6 +269,7 @@ func main() {
 	mux.HandleFunc("/data/l2-live", handleL2Live)
 	mux.HandleFunc("/pad/l2-matrix", handlePadL2Matrix)
 	mux.HandleFunc("/data/l2-matrix", handleDataL2Matrix)
+	mux.HandleFunc("/stream/l2-matrix", handleStreamL2Matrix)
 
 	_ = http.ListenAndServe("0.0.0.0:19876", mux)
 }

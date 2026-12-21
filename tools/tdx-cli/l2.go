@@ -1383,6 +1383,7 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	mux := http.NewServeMux()
 	radarEng := registerRadarRoutes(mux, c)
 	registerCockpitRoutes(mux, c, radarEng)
+	startEmbeddedBridge(mux)
 	mux.HandleFunc("/api/switch", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		key := strings.TrimSpace(r.URL.Query().Get("key"))

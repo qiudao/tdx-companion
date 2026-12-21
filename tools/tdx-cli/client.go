@@ -103,8 +103,17 @@ func NewClient() (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.EqualFold(ip, "vold") || strings.EqualFold(ip, "bridge") {
+		ip = "127.0.0.1:19877"
+	}
+	baseURL := fmt.Sprintf("http://%s:%d", ip, agentPort)
+	if strings.HasPrefix(ip, "http://") || strings.HasPrefix(ip, "https://") {
+		baseURL = strings.TrimRight(ip, "/")
+	} else if strings.Contains(ip, ":") {
+		baseURL = "http://" + ip
+	}
 	return &Client{
-		BaseURL: fmt.Sprintf("http://%s:%d", ip, agentPort),
+		BaseURL: baseURL,
 		HTTP:    &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }

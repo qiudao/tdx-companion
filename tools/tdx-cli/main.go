@@ -37,6 +37,9 @@ func usage() {
     --watch         终端每秒实时盯盘输出
     --backtest str  对云盘历史归档日(如 20261211)执行全天逐5秒实时信号回测
     --stock str     指定主盯/回测股票名(默认 常山北明)
+  tdx-cli bridge [flags]                启动局域网反向直连桥（默认 0.0.0.0:19879 -> 本机 127.0.0.1:19877）
+    --stream        直连 127.0.0.1:19877/stream/l2-matrix 打印实时增量 L2 逐笔流
+    --interval int  --stream 采样间隔毫秒（默认 250）
   tdx-cli l2 [代码或名称...] [flags]    从通达信读取完整 L2 逐笔委托/十档前50队列/单笔成交并归档云盘
     --zxg           一键批量归档【自选股第一页】全部股票与 ETF（自动剔除指数、跳过已归档、增量补表）
     --zxg-rows int  自选股第一页读取行数（默认 35）
@@ -333,6 +336,13 @@ func main() {
 	}
 	if sub == "notice" || sub == "ann" {
 		if err := cmdNotice(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if sub == "bridge" {
+		if err := cmdBridge(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 			os.Exit(1)
 		}
