@@ -612,6 +612,9 @@ func loginGuosheng(overridePassword string) map[string]any {
 			}
 		}
 		if gw, online := findGuoshengTradeWindow(); online {
+			// Pre-open the buy order form (12005) & close news toast so first order never hits the welcome screen
+			time.Sleep(250 * time.Millisecond)
+			_, _ = gsNavigateBGFirst(gw, "buy")
 			riskMgr.LogAudit("gs_login", true, map[string]any{"pid": gw.PID, "dismissed_dialogs": dismissed}, "")
 			return map[string]any{"ok": true, "broker": "guosheng", "logged_in": true, "pid": gw.PID, "dismissed_dialogs": dismissed}
 		}

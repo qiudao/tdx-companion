@@ -320,6 +320,8 @@ func dispatchTradeAction(msg hjMessage) {
 		method = http.MethodPost
 		path = "/auth/login-all"
 		reqBody = msg.Payload
+	case "trade.brokers":
+		path = "/brokers"
 	case "trade.batch.order":
 		method = http.MethodPost
 		path = "/batch/order"

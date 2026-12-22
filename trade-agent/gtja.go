@@ -53,15 +53,15 @@ public class GTJAUtil {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   public static void Focus(IntPtr h) {
     SetProcessDPIAware();
-    if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(100); }
+    if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(80); }
     keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
     BringWindowToTop(h); SetForegroundWindow(h);
-    Thread.Sleep(60);
+    Thread.Sleep(25);
   }
   public static void ClickAt(int x, int y) {
-    SetCursorPos(x, y); Thread.Sleep(15);
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(15); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-    Thread.Sleep(45);
+    SetCursorPos(x, y); Thread.Sleep(10);
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(10); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(22);
   }
 }
 "@
@@ -71,6 +71,8 @@ Add-Type $code
 # Coordinate cache keyed by window dimensions "WxH"
 $script:navCache = @{}
 $script:formCache = @{}
+$script:cancelCache = @{}
+$script:currentTab = ""
 $script:cacheDim = ""
 
 function Reset-CacheIfResized($wr) {
@@ -78,6 +80,8 @@ function Reset-CacheIfResized($wr) {
   if ($script:cacheDim -ne $dim) {
     $script:navCache = @{}
     $script:formCache = @{}
+    $script:cancelCache = @{}
+    $script:currentTab = ""
     $script:cacheDim = $dim
   }
 }
@@ -130,112 +134,74 @@ function Click-GTJANav($root, $wr, $label, $fk) {
   return $false
 }
 
-function Confirm-GTJADialogs($pidInt, $maxDialogs) {
+function Confirm-GTJADialogs($pidInt, $maxDialogs, $firstWaitTries) {
+  if (-not $firstWaitTries -or $firstWaitTries -le 0) { $firstWaitTries = 16 }
   $dialogs = @()
   $desktop = [System.Windows.Automation.AutomationElement]::RootElement
   $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pidInt)
   for ($di = 0; $di -lt $maxDialogs; $di++) {
     $hitWin = $null
-    $maxTries = if ($di -eq 0) { 10 } else { 6 }
+    $maxTries = if ($di -eq 0) { $firstWaitTries } else { 10 }
     for ($try = 0; $try -lt $maxTries; $try++) {
       $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
       foreach ($w in $wins) {
         $wn = $w.Current.Name
-        if ($wn -match "委托|撤单|提示|确认|CTradeMessageBox") {
+        if ($wn -match "委托|撤单|提示|确认|CTradeMessageBox|富易|^jy$") {
           $hitWin = $w
           break
         }
       }
       if ($hitWin) { break }
-      Start-Sleep -Milliseconds 40
+      Start-Sleep -Milliseconds 25
     }
     if (-not $hitWin) { break }
     $wn = $hitWin.Current.Name
     $wr = $hitWin.Current.BoundingRectangle
-    # Capture brief dialog text so caller sees broker messages (e.g. non-trading hours / rejected reason)
-    $dTexts = @()
-    try {
-      $dAll = $hitWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-      foreach ($dt in $dAll) {
-        $tn = $dt.Current.Name
-        if ($tn -ne "" -and $tn -ne $wn -and $tn -ne "确定" -and $tn -ne "取消") { $dTexts += $tn }
-      }
-    } catch {}
-    $dialogs += @{title=$wn; texts=$dTexts}
+    $dialogs += @{title=$wn; texts=@()}
     try { $hitWin.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 15
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Start-Sleep -Milliseconds 140
+    Start-Sleep -Milliseconds 65
+    # Verify modal actually closed; Qt CTradeMessageBox/富易 often requires clicking confirm button
     $still = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond) | Where-Object { $_.Current.Name -eq $wn }
     if ($still -and $wr.Width -gt 200 -and $wr.Height -gt 120) {
-      [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
-      Start-Sleep -Milliseconds 100
+      if ($wn -eq "富易" -or $wn -eq "jy") {
+        [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width - 55), [int]($wr.Y + $wr.Height - 25))
+      } else {
+        [GTJAUtil]::ClickAt([int]($wr.X + $wr.Width / 2), [int]($wr.Y + $wr.Height - 28))
+      }
+      Start-Sleep -Milliseconds 60
     }
   }
   return $dialogs
 }
 
-function Set-GTJASpinnerOrType($root, $wr, $targetRY, $fallbackX, $valStr) {
-  # Try UIA Spinner ValuePattern first (instant, immune to SpinBox reset/selection quirks)
-  $spinCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Spinner)
-  $spins = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $spinCond)
-  foreach ($sp in $spins) {
-    $sr = $sp.Current.BoundingRectangle
-    if ($sr.Width -le 0 -or $sr.Height -le 0) { continue }
-    $spCenterRY = [int](($sr.Y - $wr.Y) + $sr.Height / 2)
-    if ([Math]::Abs($spCenterRY - $targetRY) -le 14) {
+function Set-GTJACachedSpin($elem, $fallbackX, $fallbackY, $valStr) {
+  # Fast path (~3ms, zero UIA tree walk!): ValuePattern on cached QDoubleSpinBox element
+  if ($elem) {
+    try {
       $vp = $null
-      if ($sp.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-        try {
-          $vp.SetValue($valStr)
-          Start-Sleep -Milliseconds 50
-          return
-        } catch {}
+      if ($elem.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $vp.SetValue($valStr)
+        Start-Sleep -Milliseconds 25
+        return
       }
-      # Fallback: click center of spinner text area
-      [GTJAUtil]::ClickAt([int]($sr.X + $sr.Width * 0.45), [int]($sr.Y + $sr.Height / 2))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$valStr")
-      Start-Sleep -Milliseconds 70
-      return
-    }
+    } catch {}
   }
-  [GTJAUtil]::ClickAt($fallbackX, [int]($wr.Y + $targetRY))
-  [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$valStr")
-  Start-Sleep -Milliseconds 70
+  [GTJAUtil]::ClickAt($fallbackX, $fallbackY)
+  [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$valStr{TAB}")
+  Start-Sleep -Milliseconds 35
 }
 
 function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
-  $priceX = [int]($wr.X + $fc.inputRX - 10)
+  $priceX = if ($fc.priceRX -gt 0) { [int]($wr.X + $fc.priceRX) } else { [int]($wr.X + $fc.inputRX - 10) }
+  $qtyX   = if ($fc.qtyRX -gt 0)   { [int]($wr.X + $fc.qtyRX) }   else { [int]($wr.X + $fc.inputRX - 10) }
 
   if ($req.price -ne "" -and $fc.priceRY -gt 0) {
-    Set-GTJASpinnerOrType $root $wr $fc.priceRY $priceX $req.price
+    Set-GTJACachedSpin $fc.priceSpin $priceX ([int]($wr.Y + $fc.priceRY)) $req.price
   }
   if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
-    Set-GTJASpinnerOrType $root $wr $fc.qtyRY $priceX $req.qty
-  }
-
-  # Verify submit button is actually enabled before clicking (catches 0.00 price / greyed button!)
-  if ($req.do_submit -eq $true -and $req.btn_name -ne "") {
-    $btnCond = New-Object System.Windows.Automation.AndCondition(
-      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
-      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $req.btn_name))
-    )
-    $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-    if ($sb -and (-not $sb.Current.IsEnabled) -and $req.price -ne "" -and $fc.priceRY -gt 0) {
-      # Retry once via direct click + type in case ValuePattern didn't fire Qt textEdited signal
-      [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.priceRY))
-      [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.price){TAB}")
-      Start-Sleep -Milliseconds 90
-      if ($req.qty -ne "" -and $fc.qtyRY -gt 0) {
-        [GTJAUtil]::ClickAt($priceX, [int]($wr.Y + $fc.qtyRY))
-        [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.qty){TAB}")
-        Start-Sleep -Milliseconds 90
-      }
-      $sb = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-    }
-    if ($sb -and (-not $sb.Current.IsEnabled)) {
-      return @{ok=$false; submitted=$false; dialogs=@(); err="gtja submit button disabled (price/qty not accepted or insufficient funds)"}
-    }
+    Set-GTJACachedSpin $fc.qtySpin $qtyX ([int]($wr.Y + $fc.qtyRY)) $req.qty
   }
 
   $submitted = $false
@@ -244,7 +210,7 @@ function Fill-GTJAPriceQtyAndSubmit($root, $wr, $fc, $req, $pidInt) {
     [GTJAUtil]::ClickAt([int]($wr.X + $fc.subRX), [int]($wr.Y + $fc.subRY))
     $submitted = $true
     if ($req.confirm_dialog -eq $true) {
-      $dialogs = Confirm-GTJADialogs $pidInt 3
+      $dialogs = Confirm-GTJADialogs $pidInt 2 16
     }
   }
   return @{ok=$true; submitted=$submitted; dialogs=$dialogs; err=""}
@@ -275,17 +241,21 @@ function Handle-Req($req) {
   if ($op -eq "order_step1") {
     $t0 = [DateTime]::UtcNow
     [GTJAUtil]::Focus($p.MainWindowHandle)
-    Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
-    Start-Sleep -Milliseconds 130
-
     Reset-CacheIfResized $wr
     $cacheKey = $req.side
     $fc = $null
     if ($script:formCache.ContainsKey($cacheKey)) { $fc = $script:formCache[$cacheKey] }
+
+    if ($script:currentTab -ne $req.nav_label -or -not $fc) {
+      Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
+      $script:currentTab = $req.nav_label
+      Start-Sleep -Milliseconds 85
+    }
+
     if (-not $fc) {
       for ($scanTry = 0; $scanTry -lt 3; $scanTry++) {
         $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null
+        $codeEdit = $null; $priceLbl = $null; $qtyLbl = $null; $submitBtn = $null; $spinners = @()
         foreach ($it in $all) {
           $ct = $it.Current.ControlType.ProgrammaticName.Replace("ControlType.","")
           $nm = $it.Current.Name
@@ -297,28 +267,43 @@ function Handle-Req($req) {
           if ($ct -eq "Text" -and $nm -eq "价格" -and -not $priceLbl) { $priceLbl = $it }
           if (($ct -eq "CheckBox" -or $ct -eq "Text") -and $nm -eq "数量" -and -not $qtyLbl) { $qtyLbl = $it }
           if ($ct -eq "Button" -and $nm -eq $req.btn_name -and -not $submitBtn) { $submitBtn = $it }
+          if ($ct -eq "Spinner") { $spinners += @{el=$it; r=$r} }
         }
         if ($codeEdit -and $priceLbl -and $qtyLbl -and $submitBtn) {
           $cr = $codeEdit.Current.BoundingRectangle
+          $pRY = [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2)
+          $qRY = [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2)
+          $pRX = [int](($cr.X - $wr.X) + 70)
+          $qRX = $pRX
+          $pSpin = $null; $qSpin = $null
+          foreach ($sp in $spinners) {
+            $sr = $sp.r
+            $sRY = [int](($sr.Y - $wr.Y) + $sr.Height / 2)
+            if ([Math]::Abs($sRY - $pRY) -le 14) { $pRX = [int](($sr.X - $wr.X) + $sr.Width * 0.45); $pSpin = $sp.el }
+            if ([Math]::Abs($sRY - $qRY) -le 14) { $qRX = [int](($sr.X - $wr.X) + $sr.Width * 0.45); $qSpin = $sp.el }
+          }
           $fc = @{
-            inputRX = [int](($cr.X - $wr.X) + 80)
-            codeRY  = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
-            priceRY = [int](($priceLbl.Current.BoundingRectangle.Y - $wr.Y) + $priceLbl.Current.BoundingRectangle.Height / 2)
-            qtyRY   = [int](($qtyLbl.Current.BoundingRectangle.Y - $wr.Y) + $qtyLbl.Current.BoundingRectangle.Height / 2)
-            subRX   = [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2)
-            subRY   = [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2)
+            inputRX   = [int](($cr.X - $wr.X) + 80)
+            codeRY    = [int](($cr.Y - $wr.Y) + $cr.Height / 2)
+            priceRX   = $pRX
+            priceRY   = $pRY
+            priceSpin = $pSpin
+            qtyRX     = $qRX
+            qtyRY     = $qRY
+            qtySpin   = $qSpin
+            subRX     = [int](($submitBtn.Current.BoundingRectangle.X - $wr.X) + $submitBtn.Current.BoundingRectangle.Width / 2)
+            subRY     = [int](($submitBtn.Current.BoundingRectangle.Y - $wr.Y) + $submitBtn.Current.BoundingRectangle.Height / 2)
           }
           $script:formCache[$cacheKey] = $fc
           break
         }
-        Start-Sleep -Milliseconds 120
+        Start-Sleep -Milliseconds 90
       }
-      if (-not $fc) { return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
+      if (-not $fc) { $script:currentTab = ""; return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
     }
     $inputX = [int]($wr.X + $fc.inputRX)
     [GTJAUtil]::ClickAt($inputX, [int]($wr.Y + $fc.codeRY))
     [System.Windows.Forms.SendKeys]::SendWait("^a{BACKSPACE}$($req.code)")
-    # Return immediately without sleeping so Guosheng can interleave during quote load!
     return @{ok=$true; broker="gtja"; stage="step1"; elapsed_ms=[int](([DateTime]::UtcNow - $t0).TotalMilliseconds)}
   }
 
@@ -385,7 +370,7 @@ function Handle-Req($req) {
         }
         Start-Sleep -Milliseconds 120
       }
-      if (-not $fc) { return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
+      if (-not $fc) { $script:currentTab = ""; return @{ok=$false; err="gtja form controls incomplete (code/price/qty/submit not all visible)"} }
     }
 
     $inputX = [int]($wr.X + $fc.inputRX)
@@ -418,20 +403,36 @@ function Handle-Req($req) {
   if ($op -eq "cancel") {
     $t0 = [DateTime]::UtcNow
     [GTJAUtil]::Focus($p.MainWindowHandle)
-    Click-GTJANav $root $wr "撤单(F3)" "{F3}" | Out-Null
-    Start-Sleep -Milliseconds 160
+    Reset-CacheIfResized $wr
+    if ($script:currentTab -ne "撤单(F3)") {
+      Click-GTJANav $root $wr "撤单(F3)" "{F3}" | Out-Null
+      $script:currentTab = "撤单(F3)"
+      Start-Sleep -Milliseconds 110
+    }
 
-    $btnCond = New-Object System.Windows.Automation.AndCondition(
-      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
-      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $req.btn_label))
-    )
-    $target = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-    if (-not $target) { return @{ok=$false; err="cancel button $($req.btn_label) not found"} }
-    $tr = $target.Current.BoundingRectangle
-    [GTJAUtil]::ClickAt([int]($tr.X + $tr.Width / 2), [int]($tr.Y + $tr.Height / 2))
+    $cx = 0; $cy = 0
+    if ($script:cancelCache.ContainsKey($req.btn_label)) {
+      $cc = $script:cancelCache[$req.btn_label]
+      $cx = [int]($wr.X + $cc.rx)
+      $cy = [int]($wr.Y + $cc.ry)
+    } else {
+      $btnCond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $req.btn_label))
+      )
+      $target = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      if (-not $target) { return @{ok=$false; err="cancel button $($req.btn_label) not found"} }
+      $tr = $target.Current.BoundingRectangle
+      $rx = [int](($tr.X - $wr.X) + $tr.Width / 2)
+      $ry = [int](($tr.Y - $wr.Y) + $tr.Height / 2)
+      $script:cancelCache[$req.btn_label] = @{rx=$rx; ry=$ry}
+      $cx = [int]($wr.X + $rx)
+      $cy = [int]($wr.Y + $ry)
+    }
+    [GTJAUtil]::ClickAt($cx, $cy)
     $dialogs = @()
     if ($req.confirm_dialog -eq $true) {
-      $dialogs = Confirm-GTJADialogs $p.Id 3
+      $dialogs = Confirm-GTJADialogs $p.Id 2 28
     }
     $elapsedMs = [int](([DateTime]::UtcNow - $t0).TotalMilliseconds)
     return @{ok=$true; broker="gtja"; clicked=$req.btn_label; dialogs=$dialogs; elapsed_ms=$elapsedMs}
@@ -506,6 +507,39 @@ while ($true) {
   }
 }
 `
+
+// gtjaDismissModalsWin32 rapidly closes any lingering Qt modal (e.g. CTradeMessageBox after cancel)
+// using pure Win32 so it never blocks GTJA or overlaps neighboring broker windows.
+func gtjaDismissModalsWin32() {
+	const wmClose = 0x0010
+	pid := findProcessPID("jy.exe")
+	if pid == 0 {
+		return
+	}
+	for pass := 0; pass < 2; pass++ {
+		found := false
+		for _, w := range findTopWindowsByPID(pid, false) {
+			if w.Text == "CTradeMessageBox" || w.Text == "撤单" || w.Text == "委托" || w.Text == "提示" || w.Text == "富易" || w.Text == "jy" || w.Class == "Qt5152QWindowToolSaveBits" {
+				found = true
+				rc := getRect(w.Hwnd)
+				if rc.Right-rc.Left > 200 && rc.Bottom-rc.Top > 120 {
+					gsForceForegroundFast(w.Hwnd)
+					if w.Text == "富易" || w.Text == "jy" || w.Class == "Qt5152QWindowToolSaveBits" {
+						gsClickAtFast(rc.Right-55, rc.Bottom-25)
+					} else {
+						gsClickAtFast((rc.Left+rc.Right)/2, rc.Bottom-28)
+					}
+				} else {
+					procPostMessageW.Call(w.Hwnd, wmClose, 0, 0)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if !found {
+			return
+		}
+	}
+}
 
 func (w *gtjaWorker) ensureStartedLocked() error {
 	if w.ready && w.cmd != nil && w.cmd.Process != nil {

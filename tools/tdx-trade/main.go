@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -298,6 +299,48 @@ func marketForCode(code string) string {
 	}
 }
 
+func resolveStockCodeViaEastmoney(q string) (market, code, name string, err error) {
+	u := "https://searchapi.eastmoney.com/api/suggest/get?input=" + url.QueryEscape(q) + "&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=5"
+	hc := &http.Client{Timeout: 2500 * time.Millisecond}
+	req, _ := http.NewRequest("GET", u, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", "", err
+	}
+	var parsed struct {
+		QuotationCodeTable struct {
+			Data []struct {
+				Code         string `json:"Code"`
+				Name         string `json:"Name"`
+				SecurityType string `json:"SecurityTypeName"`
+				MktNum       string `json:"MktNum"`
+			} `json:"Data"`
+		} `json:"QuotationCodeTable"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", "", err
+	}
+	for _, it := range parsed.QuotationCodeTable.Data {
+		if isSixDigits(it.Code) && (strings.Contains(it.SecurityType, "A") || it.SecurityType == "沪A" || it.SecurityType == "深A" || it.SecurityType == "京A") {
+			if it.Name == q {
+				return marketForCode(it.Code), it.Code, it.Name, nil
+			}
+		}
+	}
+	for _, it := range parsed.QuotationCodeTable.Data {
+		if isSixDigits(it.Code) {
+			return marketForCode(it.Code), it.Code, it.Name, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("eastmoney: no match for %q", q)
+}
+
 func resolveStockCode(query string) (market, code, name string, err error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -306,9 +349,16 @@ func resolveStockCode(query string) (market, code, name string, err error) {
 	if isSixDigits(q) {
 		return marketForCode(q), q, "", nil
 	}
-	// Query Tencent smartbox
+	if cachedCode, ok := qCache.NameCode[q]; ok && isSixDigits(cachedCode) {
+		return marketForCode(cachedCode), cachedCode, q, nil
+	}
+	// Primary: Eastmoney suggest (fast & reliable); Fallback: Tencent smartbox
+	if m, c, n, e := resolveStockCodeViaEastmoney(q); e == nil {
+		return m, c, n, nil
+	}
+	// Fallback: Tencent smartbox
 	u := "https://smartbox.gtimg.cn/s3/?v=2&t=gp&c=1&q=" + url.QueryEscape(q)
-	hc := &http.Client{Timeout: 5 * time.Second}
+	hc := &http.Client{Timeout: 2500 * time.Millisecond}
 	resp, err := hc.Get(u)
 	if err != nil {
 		return "", "", "", fmt.Errorf("lookup %q failed: %w", q, err)
@@ -447,28 +497,52 @@ func parsePriceArg(arg string, q *Quote) (float64, string, error) {
 }
 
 func parseBrokers(b string) ([]string, error) {
-	switch strings.ToLower(strings.TrimSpace(b)) {
+	raw := strings.ToLower(strings.TrimSpace(b))
+	switch raw {
 	case "", "both", "all", "双", "全部":
-		return []string{"gtja", "guosheng"}, nil
-	case "gtja", "guotai", "国泰", "富易":
-		return []string{"gtja"}, nil
-	case "gs", "guosheng", "国盛", "国盛睿":
-		return []string{"guosheng"}, nil
-	default:
-		return nil, fmt.Errorf("unknown broker %q (use both|gtja|gs)", b)
+		return []string{"all"}, nil
 	}
+	var out []string
+	seen := map[string]bool{}
+	for _, piece := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(piece)
+		if p == "" {
+			continue
+		}
+		var norm string
+		switch p {
+		case "gtja", "guotai", "gtht", "国泰", "国泰海通", "富易":
+			norm = "gtja"
+		case "gs", "guosheng", "国盛", "国盛睿":
+			norm = "guosheng"
+		case "ths", "xiadan", "citic", "同花顺", "中信":
+			norm = "xiadan"
+		default:
+			// Forward any future registered broker ID directly to trade-agent
+			norm = p
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("unknown broker %q (use all|both|gtja|gs|ths|...)", b)
+	}
+	return out, nil
 }
 
 func printUsage() {
-	fmt.Println(`tdx-trade — 本机极速远程下单客户端 (默认直连 vold)
+	fmt.Println(`tdx-trade — 本机极速远程下单客户端 (默认直连 vold，支持多券商并发)
 
 用法:
-  tdx-trade buy  <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b both|gtja|gs] [--prefill] [--dry]
-  tdx-trade sell <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b both|gtja|gs] [--prefill] [--dry]
-  tdx-trade cancel [-b both|gtja|gs] [-s all|buy|sell]
-  tdx-trade funds                              查看两家账户实时资金/状态
-  tdx-trade login                              一键自动登录两家券商
-  tdx-trade tile                               一键左右分屏摆放两家客户端
+  tdx-trade buy  <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b all|gtja|gs|ths|gtja,gs] [--prefill] [--dry]
+  tdx-trade sell <股票名|代码> <跌停|涨停|现价|价格> <股数> [-b all|gtja|gs|ths|gtja,gs] [--prefill] [--dry]
+  tdx-trade cancel [-b all|gtja|gs|ths] [-s all|buy|sell]
+  tdx-trade brokers                            查看已注册的所有券商适配器/模式/在线状态
+  tdx-trade funds                              查看账户实时资金/状态
+  tdx-trade login                              一键自动登录已配置券商
+  tdx-trade tile                               一键网格平铺摆放所有在线券商窗口
   tdx-trade quote <股票名|代码>                 快速查现价/涨停/跌停
   tdx-trade passwd <gtja|gs> <新密码>           更新 Windows DPAPI 加密密码
   tdx-trade autologin <on|off> [HH:MM]         设置每日自动登录开关与时间
@@ -493,6 +567,26 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 	switch cmd {
 	case "help", "-h", "--help":
 		printUsage()
+		return nil
+
+	case "brokers", "ls":
+		t0 := time.Now()
+		res, err := c.Call(ctx, "trade.brokers", map[string]any{}, 10*time.Second)
+		if err != nil {
+			return err
+		}
+		if list, ok := res["brokers"].([]any); ok {
+			for _, it := range list {
+				if m, ok := it.(map[string]any); ok {
+					fmt.Printf("  %-10s %-12s online=%-5v mode=%-8s cancel=%-8s configured=%-5v hwnd=%v\n",
+						m["id"], m["name"], m["online"], m["order_mode"], m["cancel_mode"], m["configured"], m["hwnd"])
+				}
+			}
+		} else {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+		}
+		fmt.Printf("(%dms)\n", time.Since(t0).Milliseconds())
 		return nil
 
 	case "quote", "q":
@@ -585,10 +679,15 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 			return nil
 		}
 
-		if len(brokers) > 1 {
+		useBatch := len(brokers) > 1 || (len(brokers) == 1 && (brokers[0] == "all" || (brokers[0] != "gtja" && brokers[0] != "guosheng")))
+		if useBatch {
 			tb := time.Now()
+			reqBrokers := brokers
+			if len(brokers) == 1 && brokers[0] == "all" {
+				reqBrokers = nil // let server execute all online/configured brokers
+			}
 			res, err := c.Call(ctx, "trade.batch.order", map[string]any{
-				"brokers":        brokers,
+				"brokers":        reqBrokers,
 				"side":           side,
 				"code":           q.Code,
 				"price":          price,
@@ -601,14 +700,19 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 				fmt.Printf("  [batch] ERROR (%dms): %v\n", time.Since(tb).Milliseconds(), err)
 			} else {
 				if rmap, ok := res["results"].(map[string]any); ok {
-					for _, b := range brokers {
+					keys := make([]string, 0, len(rmap))
+					for k := range rmap {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					for _, b := range keys {
 						if bm, ok := rmap[b].(map[string]any); ok {
-							fmt.Printf("  [%s] ok=%v submitted=%v elapsed=%vms dialogs=%v err=%v\n",
-								b, bm["ok"], bm["submitted"], bm["elapsed_ms"], bm["dialogs"], bm["err"])
+							fmt.Printf("  [%s] ok=%v submitted=%v step2=%vms total=%vms dialogs=%v err=%v\n",
+								b, bm["ok"], bm["submitted"], bm["elapsed_ms"], bm["total_ms"], bm["dialogs"], bm["err"])
 						}
 					}
 				}
-				fmt.Printf("服务端交错耗时: %vms | 端到端总耗时: %dms\n", res["elapsed_ms"], time.Since(t0).Milliseconds())
+				fmt.Printf("服务端并发总耗时: %vms | 端到端总耗时: %dms\n", res["elapsed_ms"], time.Since(t0).Milliseconds())
 			}
 			return nil
 		}
@@ -681,9 +785,14 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 			return err
 		}
 		t0 := time.Now()
-		if len(brokers) > 1 {
+		useBatch := len(brokers) > 1 || (len(brokers) == 1 && (brokers[0] == "all" || (brokers[0] != "gtja" && brokers[0] != "guosheng")))
+		if useBatch {
+			reqBrokers := brokers
+			if len(brokers) == 1 && brokers[0] == "all" {
+				reqBrokers = nil
+			}
 			res, err := c.Call(ctx, "trade.batch.cancel", map[string]any{
-				"brokers":        brokers,
+				"brokers":        reqBrokers,
 				"scope":          scope,
 				"confirm":        true,
 				"confirm_dialog": true,
@@ -692,10 +801,15 @@ func runCommand(ctx context.Context, c *Client, args []string) error {
 				fmt.Printf("  [batch] CANCEL ERROR (%dms): %v\n", time.Since(t0).Milliseconds(), err)
 			} else {
 				if rmap, ok := res["results"].(map[string]any); ok {
-					for _, b := range brokers {
+					keys := make([]string, 0, len(rmap))
+					for k := range rmap {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					for _, b := range keys {
 						if bm, ok := rmap[b].(map[string]any); ok {
-							fmt.Printf("  [%s] CANCEL ok=%v elapsed=%vms dialogs=%v err=%v\n",
-								b, bm["ok"], bm["elapsed_ms"], bm["dialogs"], bm["err"])
+							fmt.Printf("  [%s] CANCEL ok=%v elapsed=%vms total=%vms dialogs=%v err=%v\n",
+								b, bm["ok"], bm["elapsed_ms"], bm["total_ms"], bm["dialogs"], bm["err"])
 						}
 					}
 				}

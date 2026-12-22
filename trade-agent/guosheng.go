@@ -89,6 +89,48 @@ func findGuoshengTradeWindow() (GuoshengWindow, bool) {
 	return found, found.TradeDlg != 0
 }
 
+func gsForceForegroundFast(hwnd uintptr) {
+	gsEnsureDPIAware()
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+		time.Sleep(80 * time.Millisecond)
+	}
+	procKeybdEvent.Call(vkMenu, 0, 0, 0)
+	procKeybdEvent.Call(vkMenu, 0, keyeventfKeyUp, 0)
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+	time.Sleep(45 * time.Millisecond)
+}
+
+func gsClickAtFast(x, y int32) {
+	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	time.Sleep(15 * time.Millisecond)
+	procMouseEvent.Call(mouseeventfDown, 0, 0, 0, 0)
+	time.Sleep(12 * time.Millisecond)
+	procMouseEvent.Call(mouseeventfUp, 0, 0, 0, 0)
+	time.Sleep(25 * time.Millisecond)
+}
+
+func gsSendDigitsFast(s string) {
+	procKeybdEvent.Call(vkControl, 0, 0, 0)
+	procKeybdEvent.Call('A', 0, 0, 0)
+	procKeybdEvent.Call('A', 0, keyeventfKeyUp, 0)
+	procKeybdEvent.Call(vkControl, 0, keyeventfKeyUp, 0)
+	time.Sleep(15 * time.Millisecond)
+	procKeybdEvent.Call(vkBack, 0, 0, 0)
+	procKeybdEvent.Call(vkBack, 0, keyeventfKeyUp, 0)
+	time.Sleep(15 * time.Millisecond)
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			vk := uintptr(r)
+			procKeybdEvent.Call(vk, 0, 0, 0)
+			procKeybdEvent.Call(vk, 0, keyeventfKeyUp, 0)
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func gsForceForeground(hwnd uintptr) {
 	gsEnsureDPIAware()
 	iconic, _, _ := procIsIconic.Call(hwnd)
@@ -159,14 +201,88 @@ func gsNavRow(action string) (int, string, error) {
 }
 
 func gsDismissAnyDialogs(pid uint32) {
+	const wmClose = 0x0010
+	// Close non-blocking news/toast windows (e.g. "即时播报") via WM_CLOSE
+	for _, w := range findTopWindowsByPID(pid, false) {
+		if strings.Contains(w.Text, "即时播报") || strings.Contains(w.Text, "消息标题") {
+			procPostMessageW.Call(w.Hwnd, wmClose, 0, 0)
+		}
+	}
 	for i := 0; i < 3; i++ {
 		dlgs := findVisibleDialogs(pid)
 		if len(dlgs) == 0 {
 			return
 		}
 		_, _ = dismissDialog(dlgs[0], true)
-		time.Sleep(120 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 	}
+}
+
+// gsNavigateBGFirst attempts zero-focus-stealing tab navigation:
+// 1) If already on the requested buy/sell/cancel tab, returns immediately (0ms!).
+// 2) Otherwise sends BM_CLICK to the visible top toolbar button and polls up to 140ms.
+// 3) Falls back to gsNavigate only if pure-BG click did not switch the panel.
+func gsNavigateBGFirst(gw GuoshengWindow, nav string) (string, error) {
+	_, label, err := gsNavRow(nav)
+	if err != nil {
+		return "", err
+	}
+	gsDismissAnyDialogs(gw.PID)
+	if locked, _ := gsUnlockIfLocked(gw); locked {
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	isReady := func() bool {
+		switch label {
+		case "买入", "卖出":
+			if _, okC := findVisibleCtrlByIDAndClass(gw.TradeDlg, 12005, "AfxWnd42"); !okC {
+				return false
+			}
+			if btn, okB := findVisibleCtrlByIDAndClass(gw.TradeDlg, 2010, "Button"); okB {
+				compact := strings.ReplaceAll(strings.TrimSpace(btn.Text), " ", "")
+				return strings.Contains(compact, label)
+			}
+			return true
+		case "撤单":
+			_, okC := findVisibleCtrlByIDAndClass(gw.TradeDlg, 1136, "Button")
+			return okC
+		default:
+			return false
+		}
+	}
+
+	if isReady() {
+		return label, nil
+	}
+
+	// Pure-background BM_CLICK on visible top toolbar button ("买入"/"卖出"/"撤单")
+	tdRect := getRect(gw.TradeDlg)
+	for _, n := range enumChildNodes(gw.TradeDlg, false) {
+		if !n.Visible {
+			continue
+		}
+		if strings.TrimSpace(n.Text) == label {
+			nr := getRect(n.Hwnd)
+			if nr.Top-tdRect.Top >= 0 && nr.Top-tdRect.Top <= 60 && nr.Right > nr.Left {
+				clickButton(n.Hwnd)
+				waitDur := 180 * time.Millisecond
+				if label == "撤单" {
+					waitDur = 300 * time.Millisecond
+				}
+				dl := time.Now().Add(waitDur)
+				for time.Now().Before(dl) {
+					if isReady() {
+						return label, nil
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				break
+			}
+		}
+	}
+
+	// Fallback to foreground navigate
+	return gsNavigate(gw, nav)
 }
 
 func gsNavigate(gw GuoshengWindow, nav string) (string, error) {

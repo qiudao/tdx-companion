@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agentVersion = "1.0.2"
+	agentVersion = "1.1.4"
 	defaultAddr  = "0.0.0.0:19877"
 	xiadanExe    = "xiadan.exe"
 )
@@ -885,7 +885,8 @@ func main() {
 	mux.HandleFunc("/auth/config", withAuth(handleAuthConfig))
 	mux.HandleFunc("/auth/login-all", withAuth(handleAuthLoginAll))
 
-	// Cooperative interleaved batch order/cancel + side-by-side layout tiling
+	// Cooperative interleaved batch order/cancel + N-grid layout tiling + dynamic broker registry
+	mux.HandleFunc("/brokers", withAuth(handleBrokersList))
 	mux.HandleFunc("/batch/order", withAuth(handleBatchOrder))
 	mux.HandleFunc("/batch/cancel", withAuth(handleBatchCancel))
 	mux.HandleFunc("/layout/tile", withAuth(handleLayoutTile))
