@@ -246,11 +246,11 @@ function Handle-Req($req) {
     $fc = $null
     if ($script:formCache.ContainsKey($cacheKey)) { $fc = $script:formCache[$cacheKey] }
 
-    if ($script:currentTab -ne $req.nav_label -or -not $fc) {
-      Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
-      $script:currentTab = $req.nav_label
-      Start-Sleep -Milliseconds 85
-    }
+    # Always click cached nav (~40ms) so manual tab switches by the user NEVER cause wrong-tab orders!
+    Click-GTJANav $root $wr $req.nav_label $req.fk | Out-Null
+    $waitNav = if ($script:currentTab -eq $req.nav_label -and $fc) { 30 } else { 90 }
+    $script:currentTab = $req.nav_label
+    Start-Sleep -Milliseconds $waitNav
 
     if (-not $fc) {
       for ($scanTry = 0; $scanTry -lt 3; $scanTry++) {
@@ -404,11 +404,10 @@ function Handle-Req($req) {
     $t0 = [DateTime]::UtcNow
     [GTJAUtil]::Focus($p.MainWindowHandle)
     Reset-CacheIfResized $wr
-    if ($script:currentTab -ne "撤单(F3)") {
-      Click-GTJANav $root $wr "撤单(F3)" "{F3}" | Out-Null
-      $script:currentTab = "撤单(F3)"
-      Start-Sleep -Milliseconds 110
-    }
+    # Always click cached 撤单(F3) nav (~40ms) in case user manually switched tabs
+    Click-GTJANav $root $wr "撤单(F3)" "{F3}" | Out-Null
+    $script:currentTab = "撤单(F3)"
+    Start-Sleep -Milliseconds 110
 
     $cx = 0; $cy = 0
     if ($script:cancelCache.ContainsKey($req.btn_label)) {
