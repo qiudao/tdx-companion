@@ -780,6 +780,21 @@ func gsKeepalivePing() string {
 	if !ok {
 		return "offline"
 	}
+	// Close non-blocking news toast ("即时播报" / "已处理0条") so it doesn't stall keepalive
+	const wmClose = 0x0010
+	for _, w := range findTopWindowsByPID(gw.PID, false) {
+		if strings.Contains(w.Text, "即时播报") || strings.Contains(w.Text, "消息标题") {
+			procPostMessageW.Call(w.Hwnd, wmClose, 0, 0)
+		} else if w.Class == "#32770" && strings.TrimSpace(w.Text) == "" {
+			// Check if it's the untitled "已处理0条,共1条,请点关闭。" toast
+			for _, ch := range enumChildNodes(w.Hwnd, false) {
+				if strings.Contains(ch.Text, "请点关闭") {
+					procPostMessageW.Call(w.Hwnd, wmClose, 0, 0)
+					break
+				}
+			}
+		}
+	}
 	if len(findVisibleDialogs(gw.PID)) > 0 {
 		return "paused_dialog"
 	}
@@ -790,26 +805,25 @@ func gsKeepalivePing() string {
 		clickButton(refBtn.Hwnd)
 		return "ok_btn_1140"
 	}
-	// Fallback: find any visible refresh button ("刷新" / "刷 新") in TradeDlg or MainHwnd
-	for _, rootHwnd := range []uintptr{gw.TradeDlg, gw.MainHwnd} {
-		for _, n := range enumChildNodes(rootHwnd, false) {
-			if !n.Visible {
-				continue
-			}
-			clean := strings.ReplaceAll(strings.TrimSpace(n.Text), " ", "")
-			if clean == "刷新" {
+	// Pure-background toolbar "刷新" click (NEVER send global F5 — in TDX without market data F5 crashes/exits TdxW!)
+	tdRect := getRect(gw.TradeDlg)
+	for _, n := range enumChildNodes(gw.TradeDlg, false) {
+		if !n.Visible {
+			continue
+		}
+		clean := strings.ReplaceAll(strings.TrimSpace(n.Text), " ", "")
+		if clean == "刷新" {
+			nr := getRect(n.Hwnd)
+			if nr.Top-tdRect.Top >= 0 && nr.Top-tdRect.Top <= 60 && nr.Right > nr.Left {
 				clickButton(n.Hwnd)
-				r := getRect(n.Hwnd)
-				if r.Right > r.Left && r.Bottom > r.Top {
-					gsClickAt((r.Left+r.Right)/2, (r.Top+r.Bottom)/2, false)
-				}
-				return fmt.Sprintf("ok_refresh_%d", n.CtrlID)
+				return fmt.Sprintf("ok_toolbar_refresh_%d", n.CtrlID)
 			}
 		}
 	}
-	// Last resort: send F5 refresh to trade panel
-	_ = sendNavKey(gw.TradeDlg, "F5")
-	return "ok_f5"
+	// Safe pure-background keepalive: post WM_MOUSEMOVE to TradeDlg (resets TDX idle lock timer with zero focus/hotkey risk)
+	const wmMouseMove = 0x0200
+	procPostMessageW.Call(gw.TradeDlg, wmMouseMove, 0, uintptr(20|(20<<16)))
+	return "ok_bg_mousemove"
 }
 
 // Keep unused syscall import check happy if needed

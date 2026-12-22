@@ -367,9 +367,25 @@ func launchProcess(exePath string) error {
 	if _, err := os.Stat(exePath); err != nil {
 		return fmt.Errorf("exe not found: %s", exePath)
 	}
+	const (
+		createNewProcessGroup  = 0x00000200
+		createBreakawayFromJob = 0x01000000
+	)
 	cmd := exec.Command(exePath)
 	cmd.Dir = filepath.Dir(exePath)
-	return cmd.Start()
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: createNewProcessGroup | createBreakawayFromJob,
+	}
+	if err := cmd.Start(); err != nil {
+		// Fallback without breakaway flag if parent job disallows breakaway
+		cmd2 := exec.Command(exePath)
+		cmd2.Dir = filepath.Dir(exePath)
+		cmd2.SysProcAttr = &syscall.SysProcAttr{
+			CreationFlags: createNewProcessGroup,
+		}
+		return cmd2.Start()
+	}
+	return nil
 }
 
 var loginOpMu sync.Mutex
