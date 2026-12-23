@@ -998,22 +998,23 @@ func main() {
 }
 
 type rpcRequest struct {
-	ID          string   `json:"id"`
-	Op          string   `json:"op"`
-	Query       string   `json:"query,omitempty"`
-	Side        string   `json:"side,omitempty"`
-	Code        string   `json:"code,omitempty"`
-	PriceArg    string   `json:"price_arg,omitempty"`
-	Price       float64  `json:"price,omitempty"`
-	Qty         int      `json:"qty,omitempty"`
-	Brokers     []string `json:"brokers,omitempty"`
-	Scope       string   `json:"scope,omitempty"`
-	PrefillOnly bool     `json:"prefill_only,omitempty"`
-	NoDialog    bool     `json:"no_dialog,omitempty"`
-	Broker      string   `json:"broker,omitempty"`
-	Password    string   `json:"password,omitempty"`
-	Enabled     *bool    `json:"enabled,omitempty"`
-	Time        string   `json:"time,omitempty"`
+	ID           string         `json:"id"`
+	Op           string         `json:"op"`
+	Query        string         `json:"query,omitempty"`
+	Side         string         `json:"side,omitempty"`
+	Code         string         `json:"code,omitempty"`
+	PriceArg     string         `json:"price_arg,omitempty"`
+	Price        float64        `json:"price,omitempty"`
+	Qty          int            `json:"qty,omitempty"`
+	Brokers      []string       `json:"brokers,omitempty"`
+	PerBrokerQty map[string]int `json:"per_broker_qty,omitempty"`
+	Scope        string         `json:"scope,omitempty"`
+	PrefillOnly  bool           `json:"prefill_only,omitempty"`
+	NoDialog     bool           `json:"no_dialog,omitempty"`
+	Broker       string         `json:"broker,omitempty"`
+	Password     string         `json:"password,omitempty"`
+	Enabled      *bool          `json:"enabled,omitempty"`
+	Time         string         `json:"time,omitempty"`
 }
 
 func emitRPC(v map[string]any) {
@@ -1051,12 +1052,121 @@ func runRPC(ctx context.Context, c *Client) {
 
 func handleRPC(ctx context.Context, c *Client, req rpcRequest) map[string]any {
 	switch req.Op {
+	case "brokers":
+		r, err := c.Call(ctx, "trade.brokers", map[string]any{}, 10*time.Second)
+		if err != nil {
+			return map[string]any{"ok": false, "err": err.Error()}
+		}
+		return r
+
 	case "quote":
 		q, err := fetchQuote(req.Query)
 		if err != nil {
 			return map[string]any{"ok": false, "err": err.Error()}
 		}
 		return map[string]any{"ok": true, "quote": q}
+
+	case "split_order":
+		if len(req.PerBrokerQty) == 0 {
+			return map[string]any{"ok": false, "err": "per_broker_qty 不能为空"}
+		}
+		query := req.Code
+		if query == "" {
+			query = req.Query
+		}
+		price := req.Price
+		var quote *Quote
+		fromCache := false
+		if price <= 0 {
+			var err error
+			quote, fromCache, err = getQuoteForOrder(query, req.PriceArg)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			p, _, err := parsePriceArg(req.PriceArg, quote)
+			if err != nil {
+				return map[string]any{"ok": false, "err": err.Error()}
+			}
+			price = p
+		} else {
+			if cq := lookupCachedQuote(query); cq != nil {
+				quote = cq
+				fromCache = true
+			} else if isSixDigits(query) {
+				quote = &Quote{Code: query, Name: query}
+			} else {
+				var err error
+				quote, err = fetchQuote(query)
+				if err != nil {
+					return map[string]any{"ok": false, "err": err.Error()}
+				}
+			}
+		}
+
+		// Group brokers by identical qty so equal-qty slices still execute concurrently in 1 batch!
+		qtyGroups := map[int][]string{}
+		var qtyOrder []int
+		for b, q := range req.PerBrokerQty {
+			b = strings.TrimSpace(b)
+			if b == "" || q <= 0 || q%100 != 0 {
+				return map[string]any{"ok": false, "err": fmt.Sprintf("账户 %s 股数(%d)必须是 100 的正整数倍", b, q)}
+			}
+			if _, seen := qtyGroups[q]; !seen {
+				qtyOrder = append(qtyOrder, q)
+			}
+			qtyGroups[q] = append(qtyGroups[q], b)
+		}
+		sort.Ints(qtyOrder)
+
+		mergedResults := map[string]any{}
+		allOK := true
+		var lastErr string
+		for _, q := range qtyOrder {
+			bs := qtyGroups[q]
+			sort.Strings(bs)
+			r, err := c.Call(ctx, "trade.batch.order", map[string]any{
+				"brokers":        bs,
+				"side":           req.Side,
+				"code":           quote.Code,
+				"price":          price,
+				"qty":            q,
+				"confirm":        !req.PrefillOnly,
+				"confirm_dialog": !req.PrefillOnly && !req.NoDialog,
+				"prefill_only":   req.PrefillOnly,
+			}, 25*time.Second)
+			if err != nil {
+				allOK = false
+				lastErr = err.Error()
+				for _, b := range bs {
+					mergedResults[b] = map[string]any{"ok": false, "err": err.Error(), "qty": q}
+				}
+				continue
+			}
+			if resMap, ok := r["results"].(map[string]any); ok {
+				for bk, bv := range resMap {
+					if bm, ok := bv.(map[string]any); ok {
+						bm["qty"] = q
+						if okv, _ := bm["ok"].(bool); !okv {
+							allOK = false
+						}
+						mergedResults[bk] = bm
+					} else {
+						mergedResults[bk] = bv
+					}
+				}
+			} else if okv, _ := r["ok"].(bool); !okv {
+				allOK = false
+				lastErr = fmt.Sprint(r["err"])
+			}
+		}
+		return map[string]any{
+			"ok":         allOK,
+			"err":        lastErr,
+			"quote":      quote,
+			"price":      price,
+			"from_cache": fromCache,
+			"results":    mergedResults,
+		}
 
 	case "order":
 		brokers := req.Brokers
@@ -1099,9 +1209,13 @@ func handleRPC(ctx context.Context, c *Client, req rpcRequest) map[string]any {
 			}
 		}
 
-		if len(brokers) > 1 {
+		if len(brokers) > 1 || (len(brokers) == 1 && (brokers[0] == "all" || (brokers[0] != "gtja" && brokers[0] != "guosheng"))) {
+			reqBrokers := brokers
+			if len(brokers) == 1 && brokers[0] == "all" {
+				reqBrokers = nil
+			}
 			r, err := c.Call(ctx, "trade.batch.order", map[string]any{
-				"brokers":        brokers,
+				"brokers":        reqBrokers,
 				"side":           req.Side,
 				"code":           quote.Code,
 				"price":          price,
@@ -1159,9 +1273,13 @@ func handleRPC(ctx context.Context, c *Client, req rpcRequest) map[string]any {
 		if scope == "" {
 			scope = "all"
 		}
-		if len(brokers) > 1 {
+		if len(brokers) > 1 || (len(brokers) == 1 && (brokers[0] == "all" || (brokers[0] != "gtja" && brokers[0] != "guosheng"))) {
+			reqBrokers := brokers
+			if len(brokers) == 1 && brokers[0] == "all" {
+				reqBrokers = nil
+			}
 			r, err := c.Call(ctx, "trade.batch.cancel", map[string]any{
-				"brokers":        brokers,
+				"brokers":        reqBrokers,
 				"scope":          scope,
 				"confirm":        true,
 				"confirm_dialog": !req.NoDialog,

@@ -903,6 +903,7 @@
     <button class="tab-btn" data-tab="fs">📈 分时回放</button>
     <button class="tab-btn" data-tab="radar">🎯 实时策略雷达</button>
     <button class="tab-btn" data-tab="cockpit">🕹️ 策略驾驶舱</button>
+    <button class="tab-btn" data-tab="oms">🏦 多账户交易</button>
   </div>
   <span class="sep">|</span>
   <button class="btn btn-primary" id="btnSync" title="从通达信内存拉取并自动本地缓存">⚡ 同步通达信</button>
@@ -1236,6 +1237,11 @@
 <!-- Strategy Cockpit embedded workspace -->
 <div id="cockpitWorkspace" style="display:none;width:100%;height:calc(100vh - 36px);overflow:hidden;">
   <iframe id="cockpitIframe" style="width:100%;height:100%;border:none;background:#f3f5f8;"></iframe>
+</div>
+
+<!-- Multi-Account OMS embedded workspace -->
+<div id="omsWorkspace" style="display:none;width:100%;height:calc(100vh - 36px);overflow:hidden;">
+  <iframe id="omsIframe" style="width:100%;height:100%;border:none;background:#f4f6f9;"></iframe>
 </div>
 
 <!-- Bottom playback control bar -->
@@ -2548,7 +2554,15 @@ document.getElementById('mainTabs').addEventListener('click', (e) => {
       if (ifr && !ifr.dataset.loaded) { ifr.src = '/cockpit'; ifr.dataset.loaded = '1'; }
     }
   }
-  const hideBars = (tab === 'radar' || tab === 'cockpit');
+  const omsWrap = document.getElementById('omsWorkspace');
+  if (omsWrap) {
+    omsWrap.style.display = tab === 'oms' ? 'flex' : 'none';
+    if (tab === 'oms') {
+      const ifr = document.getElementById('omsIframe');
+      if (ifr && !ifr.dataset.loaded) { ifr.src = '/oms'; ifr.dataset.loaded = '1'; }
+    }
+  }
+  const hideBars = (tab === 'radar' || tab === 'cockpit' || tab === 'oms');
   document.getElementById('statsBar').style.display = hideBars ? 'none' : 'flex';
   document.getElementById('bottomPlaybar').style.display = hideBars ? 'none' : 'flex';
   if (tab === 'radar') {

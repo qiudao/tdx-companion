@@ -1,0 +1,1228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>多账户统一交易与资产中台 · OMS</title>
+<style>
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --border: #e5e9f0;
+  --border-strong: #cbd5e1;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --muted: #94a3b8;
+  --blue: #2563eb;
+  --blue-soft: #eff6ff;
+  --red: #dc2626;
+  --red-soft: #fef2f2;
+  --green: #059669;
+  --green-soft: #ecfdf5;
+  --amber: #d97706;
+  --amber-soft: #fffbeb;
+  --radius: 12px;
+  --shadow: 0 1px 3px rgba(15, 23, 42, .05), 0 1px 2px rgba(15, 23, 42, .03);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  min-height: 100vh;
+}
+.mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.c-red { color: var(--red); }
+.c-green { color: var(--green); }
+.c-blue { color: var(--blue); }
+.c-muted { color: var(--muted); }
+
+/* Topbar */
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(255,255,255,.94);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 20px;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: var(--ink); }
+.brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); }
+.networth-pill {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px 12px; font-size: 12px; color: var(--ink-2);
+  display: flex; align-items: center; gap: 6px;
+}
+.networth-pill b { color: var(--ink); font-size: 13px; }
+.broker-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; }
+.b-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px; border-radius: 999px;
+  border: 1.5px solid var(--border); background: var(--surface);
+  cursor: pointer; font-size: 12px; font-weight: 500; color: var(--ink-2);
+  transition: all .15s; user-select: none;
+}
+.b-pill:hover { border-color: var(--border-strong); }
+.b-pill.selected { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); }
+.b-pill.offline { opacity: .68; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.dot.on { background: var(--green); }
+.dot.off { background: var(--red); }
+.top-actions { display: flex; align-items: center; gap: 8px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 500;
+  cursor: pointer; transition: all .14s; white-space: nowrap;
+}
+.btn:hover { background: var(--surface-2); border-color: var(--border-strong); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn-primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+.btn-primary:hover { background: #1d4ed8; }
+.btn-buy { background: var(--red); color: #fff; border-color: var(--red); font-weight: 600; }
+.btn-buy:hover { background: #b91c1c; }
+.btn-sell { background: var(--green); color: #fff; border-color: var(--green); font-weight: 600; }
+.btn-sell:hover { background: #047857; }
+.btn-danger-soft { background: var(--red-soft); color: var(--red); border-color: #fecaca; }
+.btn-danger-soft:hover { background: #fee2e2; }
+.btn-warn-soft { background: var(--amber-soft); color: var(--amber); border-color: #fde68a; }
+.btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+
+/* Main 2-column layout */
+.wrap {
+  max-width: 1440px; margin: 0 auto;
+  padding: 16px 20px 28px;
+  display: grid; grid-template-columns: 390px 1fr; gap: 18px; align-items: start;
+}
+@media (max-width: 980px) { .wrap { grid-template-columns: 1fr; } }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.card-hd {
+  padding: 13px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.card-title { font-weight: 600; font-size: 14px; color: var(--ink); }
+.card-bd { padding: 16px; }
+
+/* Order Desk (Left) */
+.field { margin-bottom: 13px; }
+.field-lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); margin-bottom: 5px; font-weight: 500; }
+.input-row { display: flex; gap: 8px; }
+.inp {
+  width: 100%; padding: 8px 11px; border-radius: 8px;
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink); font-size: 13px; outline: none; transition: border-color .14s;
+}
+.inp:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37,99,235,.08); }
+
+.quote-bar {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 9px 11px; margin-bottom: 13px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.quote-top { display: flex; align-items: baseline; justify-content: space-between; }
+.quote-name { font-weight: 700; font-size: 14px; }
+.quote-px { font-size: 17px; font-weight: 700; }
+.quote-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-2); }
+
+.seg {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  background: var(--surface-2); padding: 4px; border-radius: 9px; border: 1px solid var(--border);
+  margin-bottom: 13px;
+}
+.seg-btn {
+  padding: 7px 0; border-radius: 6px; border: none; background: transparent;
+  font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; transition: all .14s;
+}
+.seg-btn.active-buy { background: var(--red); color: #fff; }
+.seg-btn.active-sell { background: var(--green); color: #fff; }
+
+.seg-3 { grid-template-columns: 1fr 1fr 1fr; margin-bottom: 8px; }
+.seg-3 .seg-btn { font-size: 12px; font-weight: 500; padding: 5px 0; }
+.seg-3 .seg-btn.active { background: var(--surface); color: var(--blue); box-shadow: 0 1px 2px rgba(0,0,0,.06); font-weight: 600; }
+
+.quick-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.q-pill {
+  flex: 1; min-width: 52px; text-align: center;
+  padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--ink-2); font-size: 11.5px;
+  cursor: pointer; transition: all .12s;
+}
+.q-pill:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+
+.preview-box {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 10px 12px; margin: 12px 0 14px;
+}
+.preview-hd { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); margin-bottom: 6px; font-weight: 600; }
+.preview-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 4px 0; font-size: 12px; border-top: 1px dashed var(--border);
+}
+.preview-row:first-of-type { border-top: none; }
+.warn-strip {
+  background: var(--amber-soft); border: 1px solid #fde68a; color: #92400e;
+  border-radius: 8px; padding: 7px 10px; font-size: 12px; margin-bottom: 10px;
+}
+.lock-strip {
+  background: var(--red-soft); border: 1px solid #fecaca; color: var(--red);
+  border-radius: 8px; padding: 7px 10px; font-size: 12px; margin-bottom: 10px; font-weight: 500;
+}
+
+.submit-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.submit-main { padding: 11px 16px; font-size: 14px; border-radius: 9px; }
+
+/* Right Stage Tabs */
+.tabs { display: flex; gap: 4px; }
+.tab-btn {
+  padding: 6px 12px; border-radius: 8px; border: none; background: transparent;
+  color: var(--ink-2); font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.tab-btn:hover { background: var(--surface-2); color: var(--ink); }
+.tab-btn.active { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+.tab-pane { display: none; }
+.tab-pane.show { display: block; }
+
+/* KPI Row */
+.kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+@media (max-width: 720px) { .kpi-grid { grid-template-columns: 1fr; } }
+.kpi {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px 14px;
+}
+.kpi-lbl { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+.kpi-val { font-size: 20px; font-weight: 700; color: var(--ink); }
+.kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+/* Allocation Bar */
+.alloc-bar {
+  height: 10px; border-radius: 999px; overflow: hidden; display: flex;
+  background: var(--border); margin: 8px 0 10px;
+}
+.alloc-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-bottom: 14px; }
+.alloc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.swatch { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
+td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+.num { text-align: right; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+}
+.badge-ok { background: var(--green-soft); color: var(--green); }
+.badge-err { background: var(--red-soft); color: var(--red); }
+.badge-blue { background: var(--blue-soft); color: var(--blue); }
+.badge-muted { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border); }
+
+/* Execution History Cards */
+.hist-item {
+  border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px;
+  margin-bottom: 10px; background: var(--surface);
+}
+.hist-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px; flex-wrap: wrap; }
+.hist-children { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.hist-child { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink-2); gap: 8px; }
+
+/* Modal & Drawer */
+.mask {
+  position: fixed; inset: 0; background: rgba(15,23,42,.35); z-index: 50;
+  display: none; align-items: center; justify-content: center;
+}
+.mask.show { display: flex; }
+.modal {
+  background: var(--surface); border-radius: 14px; width: 440px; max-width: 92vw;
+  box-shadow: 0 20px 40px rgba(15,23,42,.18); overflow: hidden;
+}
+.modal-hd { padding: 14px 18px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 15px; display: flex; justify-content: space-between; }
+.modal-bd { padding: 16px 18px; }
+.modal-ft { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--surface-2); }
+
+.drawer-mask { position: fixed; inset: 0; background: rgba(15,23,42,.28); z-index: 45; display: none; }
+.drawer-mask.show { display: block; }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 94vw;
+  background: var(--surface); z-index: 46; box-shadow: -8px 0 30px rgba(15,23,42,.12);
+  transform: translateX(100%); transition: transform .2s ease;
+  display: flex; flex-direction: column;
+}
+.drawer.open { transform: translateX(0); }
+.drawer-hd { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; }
+.drawer-bd { padding: 16px 18px; overflow-y: auto; flex: 1; }
+.section-ttl { font-size: 12px; font-weight: 700; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; margin: 14px 0 8px; }
+.section-ttl:first-child { margin-top: 0; }
+
+.toast {
+  position: fixed; bottom: 20px; right: 20px; z-index: 80;
+  background: var(--ink); color: #fff; padding: 10px 15px; border-radius: 9px;
+  font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.18);
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand"><span class="brand-dot"></span>多账户交易中台</div>
+  <div class="networth-pill" title="点击切到资产总览" style="cursor:pointer" onclick="switchTab('assets')">
+    <span>总净值</span><b id="topGrandCny" class="mono">--</b>
+    <span id="topGrandUsd" class="c-muted mono"></span>
+  </div>
+  <div class="broker-pills" id="brokerPills">
+    <span class="c-muted">正在检测券商账户...</span>
+  </div>
+  <div class="top-actions">
+    <button class="btn btn-sm" onclick="refreshState(true)" id="btnRefresh">↻ 刷新</button>
+    <button class="btn btn-sm" onclick="doLoginAll()" id="btnLogin">🔑 一键登录</button>
+    <button class="btn btn-sm btn-warn-soft" onclick="doCancel('buy')">撤买</button>
+    <button class="btn btn-sm btn-danger-soft" onclick="doCancel('all')">一键全撤</button>
+    <button class="btn btn-sm" onclick="openDrawer()">⚙️ 账户与风控</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <!-- LEFT: Unified Multi-Account Order Desk -->
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">统一并发下单台</span>
+      <span id="selectedCountBadge" class="badge badge-blue">已选 0 户</span>
+    </div>
+    <div class="card-bd">
+      <div id="globalLockWarn" class="lock-strip" style="display:none;">
+        🔒 全局买入锁已开启（仅允许卖出与撤单），可在右上角「账户与风控」解锁。
+      </div>
+
+      <div class="field">
+        <div class="field-lbl">
+          <span>股票代码或简称</span>
+          <span class="c-muted">回车自动查五档与涨跌停</span>
+        </div>
+        <div class="input-row">
+          <input id="inpStock" class="inp mono" placeholder="如 601988 / 中国银行 / 电科网安" value="601988" onkeydown="if(event.key==='Enter') lookupQuote()" />
+          <button class="btn" onclick="lookupQuote()">查价</button>
+        </div>
+      </div>
+
+      <div class="quote-bar" id="quoteBar">
+        <div class="quote-top">
+          <div><span class="quote-name" id="qName">--</span> <span class="c-muted mono" id="qCode"></span></div>
+          <div><span class="quote-px mono" id="qNow">--</span> <span id="qPct" class="mono" style="font-size:12px;"></span></div>
+        </div>
+        <div class="quote-meta mono">
+          <span>买一 <b id="qBid1">--</b> (<span id="qBid1V">-</span>)</span>
+          <span>卖一 <b id="qAsk1">--</b> (<span id="qAsk1V">-</span>)</span>
+          <span>额 <b id="qAmt">--</b>亿</span>
+        </div>
+        <div class="quote-meta mono">
+          <span>涨停 <b id="qUp" class="c-red">--</b></span>
+          <span>跌停 <b id="qDn" class="c-green">--</b></span>
+          <span>昨收 <span id="qPrev">--</span></span>
+        </div>
+      </div>
+
+      <div class="seg">
+        <button id="btnSideBuy" class="seg-btn active-buy" onclick="setSide('buy')">买入</button>
+        <button id="btnSideSell" class="seg-btn" onclick="setSide('sell')">卖出</button>
+      </div>
+
+      <div class="field">
+        <div class="field-lbl"><span>委托价格</span><span id="priceTag" class="c-muted">手动 / 快捷选择</span></div>
+        <input id="inpPrice" type="number" step="0.01" class="inp mono" placeholder="委托价格" oninput="renderPreview()" />
+        <div class="quick-pills">
+          <div class="q-pill c-red" onclick="pickPrice('limit_up')">涨停</div>
+          <div class="q-pill" onclick="pickPrice('ask1')">卖一</div>
+          <div class="q-pill" onclick="pickPrice('now')">现价</div>
+          <div class="q-pill" onclick="pickPrice('bid1')">买一</div>
+          <div class="q-pill c-green" onclick="pickPrice('limit_down')">跌停</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-lbl"><span>多账户分配方式</span><span class="c-muted">自动取整 100 股</span></div>
+        <div class="seg seg-3">
+          <button id="modeShares" class="seg-btn active" onclick="setAllocMode('shares')">每户同股数</button>
+          <button id="modePerAmt" class="seg-btn" onclick="setAllocMode('per_amount')">每户固定金额</button>
+          <button id="modePropAmt" class="seg-btn" onclick="setAllocMode('prop_amount')">总额按资产拆</button>
+        </div>
+        <input id="inpAllocVal" type="number" step="100" class="inp mono" value="100" oninput="renderPreview()" />
+        <div class="quick-pills" id="allocPresets"></div>
+      </div>
+
+      <div class="preview-box">
+        <div class="preview-hd">
+          <span>拆分预览（按当前勾选账户）</span>
+          <span id="previewTotal" class="mono">0 股 · ¥0</span>
+        </div>
+        <div id="previewRows"></div>
+      </div>
+
+      <div id="previewWarn" class="warn-strip" style="display:none;"></div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:12px;color:var(--ink-2);">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="chkConfirm" checked onchange="saveConfirmToggle()" />
+          下单前弹窗二次确认（打板可取消）
+        </label>
+        <span id="riskCapHint" class="c-muted mono"></span>
+      </div>
+
+      <div class="submit-row">
+        <button id="btnSubmit" class="btn btn-buy submit-main" onclick="triggerOrder(false)">并发买入</button>
+        <button class="btn" title="仅填单到券商客户端不点提交" onclick="triggerOrder(true)">仅预填</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT: 3 Clean Tabs -->
+  <div class="card">
+    <div class="card-hd">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="exec" onclick="switchTab('exec')">⚡ 执行回执</button>
+        <button class="tab-btn" data-tab="assets" onclick="switchTab('assets')">🌐 全账户总览</button>
+        <button class="tab-btn" data-tab="health" onclick="switchTab('health')">🩺 券商与健康</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="clockLabel" class="c-muted mono" style="font-size:12px;">--:--:--</span>
+        <button class="btn btn-sm" onclick="doTile()">🪟 平铺券商窗口</button>
+      </div>
+    </div>
+
+    <div class="card-bd">
+      <!-- TAB 1: Execution Receipts -->
+      <div id="tab-exec" class="tab-pane show">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-warn-soft" onclick="doCancel('buy')">撤销勾选账户买单</button>
+            <button class="btn btn-sm btn-warn-soft" onclick="doCancel('sell')">撤销勾选账户卖单</button>
+            <button class="btn btn-sm btn-danger-soft" onclick="doCancel('all')">撤销勾选账户全部挂单</button>
+          </div>
+          <button class="btn btn-sm" onclick="clearHistory()">清空记录</button>
+        </div>
+        <div id="historyList">
+          <div class="c-muted" style="text-align:center;padding:36px 0;">暂无执行记录。左侧输入股票后即可一键向所有勾选账户并发下单。</div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Cross-Market Unified Asset Overview -->
+      <div id="tab-assets" class="tab-pane">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-lbl">全市场合并总净值（折人民币）</div>
+            <div class="kpi-val mono" id="kpiGrandCny">--</div>
+            <div class="kpi-sub mono" id="kpiGrandUsd">≈ $-- USD</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">A 股券商汇总（自动同步）</div>
+            <div class="kpi-val mono" id="kpiAShareCny">--</div>
+            <div class="kpi-sub mono" id="kpiAShareSub">可用 -- · 市值 --</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">海外 / 加密 / 现金汇总</div>
+            <div class="kpi-val mono" id="kpiExtCny">--</div>
+            <div class="kpi-sub mono" id="kpiFxSub">汇率 USD=7.25 · HKD=0.93</div>
+          </div>
+        </div>
+
+        <div class="alloc-bar" id="allocBar"></div>
+        <div class="alloc-legend" id="allocLegend"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
+          <span style="font-weight:600;font-size:13px;">A 股券商账户（自动发现 `vold` 已注册适配器）</span>
+          <button class="btn btn-sm" onclick="refreshState(true)">↻ 刷新资金</button>
+        </div>
+        <div style="overflow-x:auto;border:1px solid var(--border);border-radius:10px;margin-bottom:16px;">
+          <table>
+            <thead>
+              <tr><th>账户</th><th>状态</th><th class="num">总资产 (CNY)</th><th class="num">持仓市值</th><th class="num">可用资金</th><th>数据来源</th><th class="num">操作</th></tr>
+            </thead>
+            <tbody id="aShareTable"></tbody>
+          </table>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
+          <span style="font-weight:600;font-size:13px;">跨市场账户（盈透 / 币安 / Hyperliquid / 港卡等）</span>
+          <button class="btn btn-sm btn-primary" onclick="openExtModal(null)">+ 新增跨市场账户</button>
+        </div>
+        <div style="overflow-x:auto;border:1px solid var(--border);border-radius:10px;">
+          <table>
+            <thead>
+              <tr><th>账户</th><th>市场</th><th>来源</th><th class="num">原币余额</th><th class="num">折人民币 (CNY)</th><th>备注</th><th class="num">操作</th></tr>
+            </thead>
+            <tbody id="extTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: Broker Adapters & Health Doctor -->
+      <div id="tab-health" class="tab-pane">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <span style="font-weight:600;">多券商执行节点体检（`desktop-voldii2`）</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm" onclick="doLoginAll()">🔑 一键重登离线券商</button>
+            <button class="btn btn-sm btn-primary" onclick="runDoctor()">🩺 运行实时体检</button>
+          </div>
+        </div>
+        <div id="doctorCards" style="margin-bottom:14px;"></div>
+        <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px;font-size:12px;color:var(--ink-2);">
+          <b>后续接入新券商（华泰 / 东财 / 同花顺等）：</b>本中台已完全解耦券商列表——只需在 `vold` 的 `trade-agent` 注册新券商适配器，顶部账户胶囊、并发拆单和资产总览都会自动识别显示，无需修改前端界面。
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm Modal -->
+<div class="mask" id="confirmMask">
+  <div class="modal">
+    <div class="modal-hd">
+      <span id="confirmTitle">确认并发下单</span>
+      <span style="cursor:pointer;color:var(--muted)" onclick="closeConfirm()">✕</span>
+    </div>
+    <div class="modal-bd" id="confirmBody"></div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeConfirm()">取消</button>
+      <button class="btn btn-buy" id="confirmOkBtn" onclick="executeConfirmedOrder()">确认发送</button>
+    </div>
+  </div>
+</div>
+
+<!-- External Account Modal -->
+<div class="mask" id="extMask">
+  <div class="modal">
+    <div class="modal-hd">
+      <span id="extModalTitle">新增 / 编辑跨市场账户</span>
+      <span style="cursor:pointer;color:var(--muted)" onclick="closeExtModal()">✕</span>
+    </div>
+    <div class="modal-bd">
+      <input type="hidden" id="extId" />
+      <div class="field"><div class="field-lbl"><span>账户名称</span></div><input id="extName" class="inp" placeholder="如 盈透证券 IBKR / 币安 / Hyperliquid" /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <div class="field-lbl"><span>市场分类</span></div>
+          <select id="extMarket" class="inp">
+            <option value="美港股">美港股</option>
+            <option value="加密">加密</option>
+            <option value="链上">链上</option>
+            <option value="银行/现金">银行/现金</option>
+            <option value="其他A股">其他A股</option>
+          </select>
+        </div>
+        <div class="field">
+          <div class="field-lbl"><span>结算币种</span></div>
+          <select id="extCcy" class="inp">
+            <option value="USD">USD</option>
+            <option value="CNY">CNY</option>
+            <option value="HKD">HKD</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-lbl"><span>余额来源</span></div>
+        <select id="extSource" class="inp" onchange="toggleExtAddr()">
+          <option value="manual">手动更新余额</option>
+          <option value="hyperliquid">Hyperliquid 链上只读地址（自动拉净值）</option>
+        </select>
+      </div>
+      <div class="field" id="extAddrWrap" style="display:none;">
+        <div class="field-lbl"><span>Hyperliquid 0x 钱包地址（纯只读，无需私钥）</span></div>
+        <input id="extAddr" class="inp mono" placeholder="0x..." />
+      </div>
+      <div class="field" id="extBalWrap">
+        <div class="field-lbl"><span>当前余额（按上方币种）</span></div>
+        <input id="extBal" type="number" step="0.01" class="inp mono" value="0" />
+      </div>
+      <div class="field"><div class="field-lbl"><span>备注</span></div><input id="extNote" class="inp" placeholder="可选" /></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeExtModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveExtAccount()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings & Risk Slide-Over Drawer -->
+<div class="drawer-mask" id="drawerMask" onclick="closeDrawer()"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-hd">
+    <span>风控与汇率设置</span>
+    <span style="cursor:pointer;color:var(--muted)" onclick="closeDrawer()">✕</span>
+  </div>
+  <div class="drawer-bd">
+    <div class="section-ttl">交易风控</div>
+    <div class="field">
+      <div class="field-lbl"><span>单账户单笔最大金额上限（元）</span></div>
+      <input id="rMaxAmt" type="number" step="10000" class="inp mono" />
+    </div>
+    <div class="field">
+      <div class="field-lbl"><span>防连点冷却时间（秒）</span></div>
+      <input id="rCooldown" type="number" step="1" class="inp mono" />
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
+        <input type="checkbox" id="rBuyLock" />
+        <span>🔒 全局禁止买入（风控熔断，仅允许卖出与撤单）</span>
+      </label>
+    </div>
+
+    <div class="section-ttl">跨市场折算汇率</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="field"><div class="field-lbl"><span>USD / CNY</span></div><input id="rFxUsd" type="number" step="0.01" class="inp mono" /></div>
+      <div class="field"><div class="field-lbl"><span>HKD / CNY</span></div><input id="rFxHkd" type="number" step="0.01" class="inp mono" /></div>
+    </div>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:18px;" onclick="saveRisk()">保存风控与汇率</button>
+
+    <div class="section-ttl">A 股账户手动参考资金（兜底用）</div>
+    <div class="c-muted" style="font-size:11.5px;margin-bottom:10px;">
+      当某券商（如国盛睿）桌面端暂未暴露总资产文本时，可在此填入参考净值与可用资金，便于「总额按资产比例拆单」和总净值汇总。
+    </div>
+    <div id="overrideList"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const S = {
+  state: null,
+  quote: null,
+  side: 'buy',
+  allocMode: 'shares', // shares | per_amount | prop_amount
+  selectedBrokers: new Set(),
+  pendingOrder: null,
+  firstLoad: true,
+};
+
+const COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#64748b'];
+
+function fmtMoney(v, ccy='¥') {
+  if (v == null || isNaN(v)) return '--';
+  const abs = Math.abs(v);
+  if (abs >= 1e8) return ccy + (v / 1e8).toFixed(2) + '亿';
+  if (abs >= 1e4) return ccy + (v / 1e4).toFixed(2) + '万';
+  return ccy + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function fmtPlain(v) {
+  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+async function api(url, opts={}) {
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
+function switchTab(tab) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('show', p.id === 'tab-' + tab));
+  if (tab === 'health' && !document.getElementById('doctorCards').dataset.loaded) {
+    runDoctor();
+  }
+}
+
+async function refreshState(force=false) {
+  const btn = document.getElementById('btnRefresh');
+  btn.disabled = true;
+  try {
+    const { data } = await api('/api/oms/state' + (force ? '?refresh=1' : ''));
+    if (!data.ok) return toast('刷新失败: ' + (data.err || '未知错误'));
+    S.state = data;
+    if (S.firstLoad) {
+      S.firstLoad = false;
+      (data.brokers || []).forEach(b => {
+        if (b.online || b.configured) {
+          if (b.online) S.selectedBrokers.add(b.id);
+        }
+      });
+      if (S.selectedBrokers.size === 0) {
+        (data.brokers || []).forEach(b => { if (b.configured) S.selectedBrokers.add(b.id); });
+      }
+    }
+    renderAll();
+    if (force) toast('账户与资金已刷新');
+  } catch (e) {
+    toast('刷新异常: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderAll() {
+  const st = S.state;
+  if (!st) return;
+  document.getElementById('clockLabel').textContent = st.clock || '';
+  document.getElementById('topGrandCny').textContent = fmtMoney(st.summary.grand_total_cny, '¥');
+  document.getElementById('topGrandUsd').textContent = '≈ $' + Math.round(st.summary.grand_total_usd).toLocaleString();
+
+  // Risk banner & hint
+  document.getElementById('globalLockWarn').style.display = st.risk.global_buy_locked ? 'block' : 'none';
+  document.getElementById('chkConfirm').checked = !!st.risk.require_confirm;
+  document.getElementById('riskCapHint').textContent = '单笔上限 ' + fmtMoney(st.risk.max_single_amount, '¥');
+
+  // Broker pills
+  const pills = document.getElementById('brokerPills');
+  const brokers = st.brokers || [];
+  if (brokers.length === 0) {
+    pills.innerHTML = `<span class="c-red">未连上 vold 交易网关 (${st.rpc_err || '请检查 trade-agent'})</span>`;
+  } else {
+    pills.innerHTML = brokers.filter(b => b.configured || b.online).map(b => {
+      const sel = S.selectedBrokers.has(b.id);
+      const assetStr = b.total_assets > 0 ? ' ' + fmtMoney(b.total_assets, '') : '';
+      return `<div class="b-pill ${sel ? 'selected' : ''} ${b.online ? '' : 'offline'}" onclick="toggleBroker('${b.id}')" title="${b.online ? '在线 · 点击切换是否参与并发下单' : '当前离线 · 点右上角一键登录'}">
+        <span class="dot ${b.online ? 'on' : 'off'}"></span>
+        <span>${b.name}</span>
+        <span class="mono" style="font-size:11.5px;opacity:.85;">${assetStr}${b.online ? '' : ' 离线'}</span>
+      </div>`;
+    }).join('');
+  }
+  document.getElementById('selectedCountBadge').textContent = `已选 ${S.selectedBrokers.size} 户`;
+
+  renderPreview();
+  renderHistory();
+  renderAssets();
+  renderOverrides();
+}
+
+function toggleBroker(id) {
+  if (S.selectedBrokers.has(id)) S.selectedBrokers.delete(id);
+  else S.selectedBrokers.add(id);
+  renderAll();
+}
+
+async function lookupQuote() {
+  const q = document.getElementById('inpStock').value.trim();
+  if (!q) return;
+  try {
+    const { data } = await api('/api/oms/quote?q=' + encodeURIComponent(q));
+    if (!data.ok) return toast(data.err || '查价失败');
+    S.quote = data;
+    document.getElementById('qName').textContent = data.name;
+    document.getElementById('qCode').textContent = data.code;
+    const cls = data.pct > 0 ? 'c-red' : (data.pct < 0 ? 'c-green' : '');
+    const nowEl = document.getElementById('qNow');
+    nowEl.textContent = data.now.toFixed(2);
+    nowEl.className = 'quote-px mono ' + cls;
+    const pctEl = document.getElementById('qPct');
+    pctEl.textContent = (data.pct >= 0 ? '+' : '') + data.pct.toFixed(2) + '%';
+    pctEl.className = 'mono ' + cls;
+    document.getElementById('qBid1').textContent = data.bid1 ? data.bid1.toFixed(2) : '--';
+    document.getElementById('qBid1V').textContent = data.bid1_vol || '-';
+    document.getElementById('qAsk1').textContent = data.ask1 ? data.ask1.toFixed(2) : '--';
+    document.getElementById('qAsk1V').textContent = data.ask1_vol || '-';
+    document.getElementById('qAmt').textContent = data.amount_yi.toFixed(2);
+    document.getElementById('qUp').textContent = data.limit_up.toFixed(2);
+    document.getElementById('qDn').textContent = data.limit_down.toFixed(2);
+    document.getElementById('qPrev').textContent = data.prev_close.toFixed(2);
+    document.getElementById('inpPrice').value = data.now.toFixed(2);
+    document.getElementById('priceTag').textContent = '当前现价';
+    renderPreview();
+  } catch (e) {
+    toast('查价失败: ' + e.message);
+  }
+}
+
+function setSide(side) {
+  S.side = side;
+  document.getElementById('btnSideBuy').className = 'seg-btn' + (side === 'buy' ? ' active-buy' : '');
+  document.getElementById('btnSideSell').className = 'seg-btn' + (side === 'sell' ? ' active-sell' : '');
+  const sub = document.getElementById('btnSubmit');
+  sub.className = 'btn submit-main ' + (side === 'buy' ? 'btn-buy' : 'btn-sell');
+  sub.textContent = side === 'buy' ? '并发买入' : '并发卖出';
+  renderPreview();
+}
+
+function pickPrice(kind) {
+  if (!S.quote) return toast('请先查价');
+  const map = {
+    limit_up: [S.quote.limit_up, '涨停价'],
+    ask1: [S.quote.ask1 || S.quote.now, '卖一价'],
+    now: [S.quote.now, '现价'],
+    bid1: [S.quote.bid1 || S.quote.now, '买一价'],
+    limit_down: [S.quote.limit_down, '跌停价'],
+  };
+  const [px, lbl] = map[kind] || [S.quote.now, '现价'];
+  document.getElementById('inpPrice').value = Number(px).toFixed(2);
+  document.getElementById('priceTag').textContent = lbl;
+  renderPreview();
+}
+
+function setAllocMode(mode) {
+  S.allocMode = mode;
+  document.getElementById('modeShares').classList.toggle('active', mode === 'shares');
+  document.getElementById('modePerAmt').classList.toggle('active', mode === 'per_amount');
+  document.getElementById('modePropAmt').classList.toggle('active', mode === 'prop_amount');
+  const inp = document.getElementById('inpAllocVal');
+  const presets = document.getElementById('allocPresets');
+  if (mode === 'shares') {
+    inp.value = 100; inp.step = 100;
+    presets.innerHTML = [100, 300, 500, 1000, 2000].map(v => `<div class="q-pill mono" onclick="setVal(${v})">${v}股</div>`).join('');
+  } else if (mode === 'per_amount') {
+    inp.value = 20000; inp.step = 5000;
+    presets.innerHTML = [[10000,'1万'],[30000,'3万'],[50000,'5万'],[100000,'10万']].map(([v,l]) => `<div class="q-pill" onclick="setVal(${v})">${l}/户</div>`).join('');
+  } else {
+    inp.value = 100000; inp.step = 10000;
+    presets.innerHTML = [[50000,'总5万'],[100000,'总10万'],[200000,'总20万'],[500000,'总50万']].map(([v,l]) => `<div class="q-pill" onclick="setVal(${v})">${l}</div>`).join('');
+  }
+  renderPreview();
+}
+function setVal(v) { document.getElementById('inpAllocVal').value = v; renderPreview(); }
+
+function computeSplit() {
+  const price = parseFloat(document.getElementById('inpPrice').value) || 0;
+  const val = parseFloat(document.getElementById('inpAllocVal').value) || 0;
+  const brokers = (S.state?.brokers || []).filter(b => S.selectedBrokers.has(b.id));
+  const rows = [];
+  if (brokers.length === 0) return { rows, totalQty: 0, totalAmt: 0, warnings: ['请点击顶部账户胶囊勾选至少 1 个账户'] };
+
+  const warnings = [];
+  let sumWeight = 0;
+  const weights = brokers.map(b => {
+    const w = b.available_cash > 0 ? b.available_cash : (b.total_assets > 0 ? b.total_assets : 0);
+    sumWeight += w;
+    return w;
+  });
+
+  brokers.forEach((b, idx) => {
+    if (!b.online) warnings.push(`${b.name} 当前离线，请先点右上角「一键登录」`);
+    let qty = 0;
+    if (S.allocMode === 'shares') {
+      qty = Math.floor(val / 100) * 100;
+    } else if (S.allocMode === 'per_amount') {
+      qty = price > 0 ? Math.floor(val / price / 100) * 100 : 0;
+    } else {
+      const ratio = sumWeight > 0 ? (weights[idx] / sumWeight) : (1 / brokers.length);
+      if (sumWeight === 0 && idx === 0) warnings.push('未获取到各户资金权重，已按均分折算（可在「账户与风控」补填参考净值）');
+      const allocAmt = val * ratio;
+      qty = price > 0 ? Math.floor(allocAmt / price / 100) * 100 : 0;
+    }
+    const amt = qty * price;
+    if (S.state?.risk?.max_single_amount > 0 && amt > S.state.risk.max_single_amount) {
+      warnings.push(`${b.name} 单笔 ${fmtMoney(amt)} 超过风控上限 ${fmtMoney(S.state.risk.max_single_amount)}`);
+    }
+    rows.push({ broker: b, qty, amt });
+  });
+
+  const totalQty = rows.reduce((s, r) => s + r.qty, 0);
+  const totalAmt = rows.reduce((s, r) => s + r.amt, 0);
+  return { rows, totalQty, totalAmt, warnings, price };
+}
+
+function renderPreview() {
+  const sp = computeSplit();
+  document.getElementById('previewTotal').textContent = `${sp.totalQty.toLocaleString()} 股 · ${fmtMoney(sp.totalAmt)}`;
+  const box = document.getElementById('previewRows');
+  if (sp.rows.length === 0) {
+    box.innerHTML = `<div class="c-muted" style="font-size:12px;">未勾选执行账户</div>`;
+  } else {
+    box.innerHTML = sp.rows.map(r => `
+      <div class="preview-row">
+        <span><span class="dot ${r.broker.online ? 'on' : 'off'}"></span> <b>${r.broker.name}</b></span>
+        <span class="mono">${r.qty.toLocaleString()} 股 <span class="c-muted">(${fmtMoney(r.amt)})</span></span>
+      </div>`).join('');
+  }
+  const wEl = document.getElementById('previewWarn');
+  if (sp.warnings.length > 0) {
+    wEl.style.display = 'block';
+    wEl.innerHTML = sp.warnings.map(w => `• ${w}`).join('<br/>');
+  } else {
+    wEl.style.display = 'none';
+  }
+}
+
+function triggerOrder(prefillOnly) {
+  const code = S.quote?.code || document.getElementById('inpStock').value.trim();
+  const name = S.quote?.name || code;
+  const sp = computeSplit();
+  if (!code) return toast('请先输入股票代码');
+  if (sp.price <= 0) return toast('请输入有效委托价格');
+  const perBrokerQty = {};
+  sp.rows.forEach(r => { if (r.qty >= 100) perBrokerQty[r.broker.id] = r.qty; });
+  if (Object.keys(perBrokerQty).length === 0) return toast('拆单后有效股数为 0，请提高金额或股数');
+
+  const payload = {
+    side: S.side,
+    code, name,
+    price: sp.price,
+    alloc_mode: S.allocMode,
+    per_broker_qty: perBrokerQty,
+    prefill_only: prefillOnly,
+  };
+
+  if (prefillOnly || !document.getElementById('chkConfirm').checked) {
+    sendOrder(payload);
+    return;
+  }
+  S.pendingOrder = payload;
+  const sideTxt = S.side === 'buy' ? '并发买入' : '并发卖出';
+  document.getElementById('confirmTitle').textContent = `确认${sideTxt} · ${name} (${code})`;
+  const okBtn = document.getElementById('confirmOkBtn');
+  okBtn.className = 'btn ' + (S.side === 'buy' ? 'btn-buy' : 'btn-sell');
+  okBtn.textContent = `确认${sideTxt}`;
+  document.getElementById('confirmBody').innerHTML = `
+    <div style="margin-bottom:10px;font-size:13px;">
+      委托价格：<b class="mono">${sp.price.toFixed(2)}</b> 元 ｜ 合计：<b class="mono">${sp.totalQty.toLocaleString()} 股（${fmtMoney(sp.totalAmt)}）</b>
+    </div>
+    <div class="preview-box" style="margin:0;">
+      ${sp.rows.filter(r => r.qty >= 100).map(r => `
+        <div class="preview-row">
+          <span><b>${r.broker.name}</b></span>
+          <span class="mono">${r.qty.toLocaleString()} 股 · ${fmtMoney(r.amt)}</span>
+        </div>`).join('')}
+    </div>`;
+  document.getElementById('confirmMask').classList.add('show');
+}
+function closeConfirm() { document.getElementById('confirmMask').classList.remove('show'); S.pendingOrder = null; }
+function executeConfirmedOrder() {
+  const p = S.pendingOrder;
+  closeConfirm();
+  if (p) sendOrder(p);
+}
+
+async function sendOrder(payload) {
+  const btn = document.getElementById('btnSubmit');
+  btn.disabled = true;
+  toast(payload.prefill_only ? '正在向各账户预填单...' : '正在并发提交委托...');
+  try {
+    const { data } = await api('/api/oms/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (data.item) {
+      toast(data.ok ? `全部账户提交成功 (${data.item.total_ms}ms)` : `部分账户失败，请查看回执并可一键补发`);
+      switchTab('exec');
+      await refreshState(false);
+    } else {
+      toast('下单失败: ' + (data.err || '未知错误'));
+    }
+  } catch (e) {
+    toast('网络异常: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function retryFailed(histId) {
+  const item = (S.state?.history || []).find(h => h.id === histId);
+  if (!item || !item.failed_brokers?.length) return;
+  if (item.op === 'cancel') {
+    return doCancel('all', item.failed_brokers);
+  }
+  const perBrokerQty = {};
+  item.children.forEach(c => {
+    if (item.failed_brokers.includes(c.broker) && c.qty >= 100) perBrokerQty[c.broker] = c.qty;
+  });
+  if (Object.keys(perBrokerQty).length === 0) return;
+  await sendOrder({
+    side: item.op, code: item.code, name: item.name, price: item.price,
+    alloc_mode: 'retry', per_broker_qty: perBrokerQty, prefill_only: item.prefill_only,
+  });
+}
+
+async function doCancel(scope, explicitBrokers=null) {
+  const brokers = explicitBrokers || Array.from(S.selectedBrokers);
+  if (brokers.length === 0) return toast('请先勾选至少 1 个账户');
+  toast(`正在并发撤单 (${scope})...`);
+  try {
+    const { data } = await api('/api/oms/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brokers, scope }),
+    });
+    toast(data.ok ? `撤单完成 (${data.item?.total_ms || 0}ms)` : `撤单部分失败: ${data.err || '见回执'}`);
+    switchTab('exec');
+    await refreshState(false);
+  } catch (e) {
+    toast('撤单异常: ' + e.message);
+  }
+}
+
+async function doLoginAll() {
+  const btn = document.getElementById('btnLogin');
+  btn.disabled = true;
+  toast('正在自动登录离线券商（约 8~15 秒）...');
+  try {
+    const { data } = await api('/api/oms/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login' }),
+    });
+    toast(data.ok ? '全部券商登录完成' : '登录完成（请检查体检状态）');
+    await refreshState(true);
+  } catch (e) {
+    toast('登录异常: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function doTile() {
+  toast('正在平铺券商窗口...');
+  const { data } = await api('/api/oms/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'tile' }),
+  });
+  toast(data.ok ? '已平铺置顶' : '平铺失败: ' + (data.err || ''));
+}
+
+async function clearHistory() {
+  await api('/api/oms/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'clear_history' }) });
+  await refreshState(false);
+}
+
+function renderHistory() {
+  const list = S.state?.history || [];
+  const el = document.getElementById('historyList');
+  if (list.length === 0) {
+    el.innerHTML = `<div class="c-muted" style="text-align:center;padding:36px 0;">暂无执行记录。左侧输入股票后即可一键向所有勾选账户并发下单。</div>`;
+    return;
+  }
+  el.innerHTML = list.map(h => {
+    const opLabel = h.op === 'buy' ? (h.prefill_only ? '预填买入' : '并发买入') : (h.op === 'sell' ? (h.prefill_only ? '预填卖出' : '并发卖出') : '并发撤单');
+    const opCls = h.op === 'buy' ? 'badge-err' : (h.op === 'sell' ? 'badge-ok' : 'badge-muted');
+    const title = h.op === 'cancel' ? (h.note || '撤单') : `${h.name || h.code} (${h.code}) · ${Number(h.price).toFixed(2)} × ${h.total_qty}股 (${fmtMoney(h.total_amount)})`;
+    const retryBtn = h.failed_brokers?.length ? `<button class="btn btn-sm btn-danger-soft" onclick="retryFailed('${h.id}')">↻ 仅补发失败账户 (${h.failed_brokers.join(',')})</button>` : '';
+    return `<div class="hist-item">
+      <div class="hist-top">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="mono c-muted">${h.time}</span>
+          <span class="badge ${opCls}">${opLabel}</span>
+          <b>${title}</b>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${retryBtn}
+          <span class="badge ${h.ok ? 'badge-ok' : 'badge-err'}">${h.ok ? '全部成功' : '有失败'} · ${h.total_ms}ms</span>
+        </div>
+      </div>
+      <div class="hist-children">
+        ${(h.children || []).map(c => `
+          <div class="hist-child">
+            <span><b>${c.broker}</b> ${c.qty ? `· ${c.qty}股 (${fmtMoney(c.amount)})` : ''}</span>
+            <span class="mono ${c.ok ? 'c-green' : 'c-red'}">${c.ok ? '✓ 成功' : '✕ ' + (c.err || '失败')} ${c.elapsed_ms ? `(${c.elapsed_ms}ms)` : ''}</span>
+          </div>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderAssets() {
+  const st = S.state;
+  if (!st) return;
+  const sm = st.summary;
+  document.getElementById('kpiGrandCny').textContent = fmtMoney(sm.grand_total_cny, '¥');
+  document.getElementById('kpiGrandUsd').textContent = `≈ $${fmtPlain(sm.grand_total_usd)} USD`;
+  document.getElementById('kpiAShareCny').textContent = fmtMoney(sm.a_share_total_cny, '¥');
+  document.getElementById('kpiAShareSub').textContent = `可用 ${fmtMoney(sm.a_share_avail_cny)} · 市值 ${fmtMoney(sm.a_share_mkt_cny)}`;
+  document.getElementById('kpiExtCny').textContent = fmtMoney(sm.external_cny, '¥');
+  document.getElementById('kpiFxSub').textContent = `汇率 USD=${st.risk.fx_usd_cny} · HKD=${st.risk.fx_hkd_cny}`;
+
+  const bd = (sm.breakdown || []).filter(x => x.cny > 0);
+  document.getElementById('allocBar').innerHTML = bd.length
+    ? bd.map((x, i) => `<div style="width:${x.pct}%;background:${COLORS[i % COLORS.length]};" title="${x.market}: ${fmtMoney(x.cny)} (${x.pct}%)"></div>`).join('')
+    : `<div style="width:100%;background:var(--border);"></div>`;
+  document.getElementById('allocLegend').innerHTML = bd.map((x, i) => `
+    <span><i class="swatch" style="background:${COLORS[i % COLORS.length]};"></i>${x.market} <b class="mono">${fmtMoney(x.cny)}</b> (${x.pct}%)</span>`).join('');
+
+  document.getElementById('aShareTable').innerHTML = (st.brokers || []).map(b => `
+    <tr>
+      <td><b>${b.name}</b> <span class="c-muted mono">${b.id}</span></td>
+      <td><span class="badge ${b.online ? 'badge-ok' : 'badge-err'}">${b.online ? '在线' : '离线'}</span></td>
+      <td class="num mono">${b.total_assets > 0 ? fmtPlain(b.total_assets) : '--'}</td>
+      <td class="num mono">${b.market_value > 0 ? fmtPlain(b.market_value) : '--'}</td>
+      <td class="num mono">${b.available_cash > 0 ? fmtPlain(b.available_cash) : '--'}</td>
+      <td><span class="badge badge-muted">${b.funds_source === 'live' ? '实时' : (b.funds_source === 'override' ? '手动参考' : '未读取')}</span></td>
+      <td class="num"><button class="btn btn-sm" onclick="openDrawer()">设置参考资金</button></td>
+    </tr>`).join('');
+
+  document.getElementById('extTable').innerHTML = (st.external_accounts || []).map(a => `
+    <tr>
+      <td><b>${a.name}</b></td>
+      <td><span class="badge badge-muted">${a.market}</span></td>
+      <td><span class="badge ${a.source === 'hyperliquid' ? 'badge-blue' : 'badge-muted'}">${a.source === 'hyperliquid' ? '链上实时' : '手动'}</span></td>
+      <td class="num mono">${fmtPlain(a.balance)} ${a.currency}</td>
+      <td class="num mono"><b>¥${fmtPlain(a.cny_value)}</b></td>
+      <td class="c-muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.last_err ? '<span class="c-red">' + a.last_err + '</span>' : (a.note || '')}</td>
+      <td class="num">
+        <button class="btn btn-sm" onclick="openExtModal('${a.id}')">编辑</button>
+        <button class="btn btn-sm btn-danger-soft" onclick="deleteExt('${a.id}')">删</button>
+      </td>
+    </tr>`).join('');
+}
+
+async function runDoctor() {
+  const el = document.getElementById('doctorCards');
+  el.innerHTML = `<div class="c-muted">正在向 desktop-voldii2 发起全链路体检...</div>`;
+  try {
+    const { data } = await api('/api/oms/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'doctor' }),
+    });
+    el.dataset.loaded = '1';
+    if (!data.ok) {
+      el.innerHTML = `<div class="lock-strip">体检失败: ${data.err || 'vold 不可达'}</div>`;
+      return;
+    }
+    const ka = data.health?.keepalive || {};
+    const al = data.auth?.auto_login || {};
+    el.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-lbl">远端主机</div><div class="kpi-val" style="font-size:15px;">${data.ping?.hostname || 'DESKTOP-VOLDII2'}</div><div class="kpi-sub">hongjing ${data.ping?.version || ''}</div></div>
+        <div class="kpi"><div class="kpi-lbl">保活引擎</div><div class="kpi-val" style="font-size:15px;">trade-agent v${data.health?.version || ''}</div><div class="kpi-sub">心跳 ${ka.ping_count || 0} 次 · 间隔 ${ka.interval_sec || '-'}s</div></div>
+        <div class="kpi"><div class="kpi-lbl">每日自动登录</div><div class="kpi-val" style="font-size:15px;">${al.enabled ? '已开启 ' + (al.time || '') : '已关闭'}</div><div class="kpi-sub">Windows DPAPI 加密</div></div>
+      </div>
+      <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;">
+        <table>
+          <thead><tr><th>券商</th><th>在线</th><th>下单模式</th><th>撤单模式</th><th>窗口句柄</th></tr></thead>
+          <tbody>
+            ${(S.state?.brokers || []).map(b => `
+              <tr>
+                <td><b>${b.name}</b> (${b.id})</td>
+                <td><span class="badge ${b.online ? 'badge-ok' : 'badge-err'}">${b.online ? '在线' : '离线'}</span></td>
+                <td class="mono">${b.order_mode}</td>
+                <td class="mono">${b.cancel_mode}</td>
+                <td class="mono">${b.hwnd || '-'}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="lock-strip">体检异常: ${e.message}</div>`;
+  }
+}
+
+/* Drawer & Settings */
+function openDrawer() {
+  const r = S.state?.risk || {};
+  document.getElementById('rMaxAmt').value = r.max_single_amount || 200000;
+  document.getElementById('rCooldown').value = r.cooldown_sec ?? 3;
+  document.getElementById('rBuyLock').checked = !!r.global_buy_locked;
+  document.getElementById('rFxUsd').value = r.fx_usd_cny || 7.25;
+  document.getElementById('rFxHkd').value = r.fx_hkd_cny || 0.93;
+  document.getElementById('drawerMask').classList.add('show');
+  document.getElementById('drawer').classList.add('open');
+}
+function closeDrawer() {
+  document.getElementById('drawerMask').classList.remove('show');
+  document.getElementById('drawer').classList.remove('open');
+}
+async function saveRisk() {
+  const risk = {
+    max_single_amount: parseFloat(document.getElementById('rMaxAmt').value) || 200000,
+    cooldown_sec: parseInt(document.getElementById('rCooldown').value, 10) || 0,
+    require_confirm: document.getElementById('chkConfirm').checked,
+    global_buy_locked: document.getElementById('rBuyLock').checked,
+    fx_usd_cny: parseFloat(document.getElementById('rFxUsd').value) || 7.25,
+    fx_hkd_cny: parseFloat(document.getElementById('rFxHkd').value) || 0.93,
+  };
+  await api('/api/oms/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'risk', risk }) });
+  toast('风控与汇率已保存');
+  closeDrawer();
+  await refreshState(false);
+}
+async function saveConfirmToggle() {
+  if (!S.state) return;
+  const risk = { ...S.state.risk, require_confirm: document.getElementById('chkConfirm').checked };
+  await api('/api/oms/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'risk', risk }) });
+  S.state.risk = risk;
+}
+
+function renderOverrides() {
+  const brokers = S.state?.brokers || [];
+  const ovs = S.state?.broker_overrides || {};
+  document.getElementById('overrideList').innerHTML = brokers.map(b => {
+    const ov = ovs[b.id] || {};
+    return `<div style="border:1px solid var(--border);border-radius:9px;padding:10px;margin-bottom:10px;">
+      <div style="font-weight:600;margin-bottom:6px;">${b.name} <span class="c-muted mono">${b.id}</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <input id="ov_tot_${b.id}" type="number" class="inp mono" placeholder="参考总资产" value="${ov.total_assets || ''}" />
+        <input id="ov_av_${b.id}" type="number" class="inp mono" placeholder="参考可用资金" value="${ov.available_cash || ''}" />
+      </div>
+      <button class="btn btn-sm" onclick="saveOverride('${b.id}')">保存 ${b.name} 参考资金</button>
+    </div>`;
+  }).join('');
+}
+async function saveOverride(id) {
+  const tot = parseFloat(document.getElementById('ov_tot_' + id).value) || 0;
+  const av = parseFloat(document.getElementById('ov_av_' + id).value) || 0;
+  await api('/api/oms/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'broker_override', broker_id: id, override: { total_assets: tot, available_cash: av } }),
+  });
+  toast('参考资金已更新');
+  await refreshState(false);
+}
+
+/* External Account Modal */
+function toggleExtAddr() {
+  const isHL = document.getElementById('extSource').value === 'hyperliquid';
+  document.getElementById('extAddrWrap').style.display = isHL ? 'block' : 'none';
+  document.getElementById('extBalWrap').style.display = isHL ? 'none' : 'block';
+  if (isHL) document.getElementById('extCcy').value = 'USD';
+}
+function openExtModal(id) {
+  const acc = id ? (S.state?.external_accounts || []).find(a => a.id === id) : null;
+  document.getElementById('extModalTitle').textContent = acc ? '编辑跨市场账户' : '新增跨市场账户';
+  document.getElementById('extId').value = acc?.id || '';
+  document.getElementById('extName').value = acc?.name || '';
+  document.getElementById('extMarket').value = acc?.market || '美港股';
+  document.getElementById('extCcy').value = acc?.currency || 'USD';
+  document.getElementById('extSource').value = acc?.source || 'manual';
+  document.getElementById('extAddr').value = acc?.address || '';
+  document.getElementById('extBal').value = acc?.balance ?? 0;
+  document.getElementById('extNote').value = acc?.note || '';
+  toggleExtAddr();
+  document.getElementById('extMask').classList.add('show');
+}
+function closeExtModal() { document.getElementById('extMask').classList.remove('show'); }
+async function saveExtAccount() {
+  const account = {
+    id: document.getElementById('extId').value,
+    name: document.getElementById('extName').value.trim(),
+    market: document.getElementById('extMarket').value,
+    currency: document.getElementById('extCcy').value,
+    source: document.getElementById('extSource').value,
+    address: document.getElementById('extAddr').value.trim(),
+    balance: parseFloat(document.getElementById('extBal').value) || 0,
+    note: document.getElementById('extNote').value.trim(),
+  };
+  const { data } = await api('/api/oms/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'ext_upsert', account }),
+  });
+  if (!data.ok) return toast(data.err || '保存失败');
+  closeExtModal();
+  toast('账户已保存');
+  await refreshState(false);
+}
+async function deleteExt(id) {
+  if (!confirm('确认删除该跨市场账户？')) return;
+  await api('/api/oms/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ext_delete', ext_id: id }) });
+  toast('已删除');
+  await refreshState(false);
+}
+
+// Init
+setAllocMode('shares');
+refreshState(false);
+lookupQuote();
+setInterval(() => refreshState(false), 30000);
+</script>
+</body>
+</html>
