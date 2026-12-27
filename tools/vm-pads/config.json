@@ -1,0 +1,48 @@
+{
+  "tdx_root": "C:\\new_tdx\\T0002",
+  "tdx_exe": "C:\\new_tdx\\tdxw.exe",
+  "pad_slot": "bktl",
+  "pad_name": "板块同列",
+  "pad_cmd": ".005",
+  "layout": {
+    "right_chart_ratio": 18.125,
+    "right_chart_fixed_width": 300,
+    "focus_column_ratio": 34.0,
+    "top_left_board": {
+      "title": "当日涨停榜(涨幅↓)",
+      "unit_style": "HQGRID_AG",
+      "gp_type": 6,
+      "zaf_mode": 1,
+      "col_string": "14|6|10|36|35|9|"
+    },
+    "top_mid_block": "历史牛股",
+    "bottom_left_block": "超跌TOP300",
+    "bottom_mid_block": "之前妖股",
+    "focus_full_height_block": "网络安全"
+  },
+  "managed_blocks": [
+    {
+      "name": "网络安全",
+      "code": "WLAQ",
+      "stocks": [
+        { "key": "0002104", "name": "恒宝股份", "note": "5天4板/3连板·情绪高标/PQC智能卡" },
+        { "key": "0002212", "name": "天融信",   "note": "8天4板/2连板·抗量子VPN" },
+        { "key": "0002439", "name": "启明星辰", "note": "首板中军·机构游资净买第一" },
+        { "key": "1688489", "name": "三未信安", "note": "20cm商密芯片总龙·控30日异动" },
+        { "key": "0002268", "name": "电科网安", "note": "央企商密超级容量中军" },
+        { "key": "1603232", "name": "格尔软件", "note": "PKI后量子认证老先锋" },
+        { "key": "1688651", "name": "盛邦安全", "note": "20cm网络空间测绘/漏洞黑马" },
+        { "key": "0002017", "name": "东信和平", "note": "央企智能卡/安全芯片" },
+        { "key": "1688030", "name": "山石网科", "note": "20cm边界防火墙先锋" },
+        { "key": "0003029", "name": "吉大正元", "note": "PKI密码认证活跃标" },
+        { "key": "0300921", "name": "南凌科技", "note": "20cm SASE/SD-WAN云安全黑马" },
+        { "key": "1688023", "name": "安恒信息", "note": "20cm AI安全智能体+数据安全" },
+        { "key": "1688225", "name": "亚信安全", "note": "20cm电信云安全/终端安全" },
+        { "key": "0300768", "name": "迪普科技", "note": "20cm防火墙/应用交付/DDoS" },
+        { "key": "0300369", "name": "绿盟科技", "note": "20cm综合网安/态势感知" },
+        { "key": "0300454", "name": "深信服",   "note": "20cm网安+云计算大中军" },
+        { "key": "1688561", "name": "奇安信",   "note": "20cm政企网安大中军" }
+      ]
+    }
+  ]
+}
