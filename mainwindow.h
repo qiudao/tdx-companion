@@ -114,7 +114,7 @@ private:
     bool m_alwaysOnTop = true;
     bool m_frameless = false;
     bool m_hudEnabled = true;
-    bool m_limitUpHudEnabled = true;
+    bool m_limitUpHudEnabled = false;
     bool m_drawerOpen = false;
     bool m_quitting = false;
     bool m_tdxFrontmost = true;

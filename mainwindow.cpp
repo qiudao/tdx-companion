@@ -175,7 +175,9 @@ MainWindow::MainWindow(QWidget *parent)
                 m_hud->prewarmWatchlist(m_bridge->watchlistKeys());
             }
             onRefreshAllWatchlist();
-            m_bridge->fetchLimitUpSnapshot();
+            if (m_limitUpMode || m_limitUpHudEnabled) {
+                m_bridge->fetchLimitUpSnapshot();
+            }
             m_statusLbl->setText(QString("就绪 · 自选%1只 · ⌘B切无框").arg(m_bridge->watchlistCount()));
         } else {
             m_statusLbl->setText("错误: " + err);
@@ -637,7 +639,7 @@ void MainWindow::onForceSyncCache() {
 void MainWindow::onActiveStockDetected(const QString &stockKey, const QString &stockName) {
     m_activeStockKey = stockKey;
     m_stockTitleLbl->setText(QString("%1 %2").arg(stockName, stockKey.mid(1)));
-    if (m_limitUpHud) {
+    if (m_limitUpHud && m_limitUpHudEnabled) {
         m_limitUpHud->setActiveStock(stockKey, stockName);
     }
 
@@ -1683,10 +1685,15 @@ void MainWindow::showCapsuleMenu(const QPoint &globalPos) {
 
     // 0. 同板块涨停复盘 HUD 悬浮卡开关
     if (m_limitUpHud) {
-        menu.addAction(m_limitUpHudEnabled ? "隐藏同板块涨停 HUD" : "显示同板块涨停 HUD", [this]() {
+        menu.addAction(m_limitUpHudEnabled ? "隐藏同板块涨停 HUD" : "显示同板块涨停 HUD", [this, curName]() {
             m_limitUpHudEnabled = !m_limitUpHudEnabled;
-            if (m_limitUpHudEnabled && m_limitUpSnap.ztList.isEmpty()) {
-                m_bridge->fetchLimitUpSnapshot();
+            if (m_limitUpHudEnabled) {
+                if (m_limitUpSnap.ztList.isEmpty()) {
+                    m_bridge->fetchLimitUpSnapshot();
+                }
+                if (!m_activeStockKey.isEmpty()) {
+                    m_limitUpHud->setActiveStock(m_activeStockKey, curName);
+                }
             }
             syncVisibilityWithTdxForeground();
         });
