@@ -228,58 +228,59 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool
     req.setTransferTimeout(5000);
     req.setRawHeader("User-Agent", "Mozilla/5.0");
     QNetworkReply *reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex, fromPrewarm]() {
+
+    auto parseBars = [](const QByteArray &payload, const QString &symbol) -> QVector<DailyBarLite> {
+        const QJsonObject symObj = QJsonDocument::fromJson(payload).object().value("data").toObject().value(symbol).toObject();
+        QJsonArray klines = symObj.value("qfqday").toArray();
+        if (klines.isEmpty()) klines = symObj.value("day").toArray();
+        QVector<DailyBarLite> out;
+        out.reserve(klines.size());
+        for (const QJsonValue &v : klines) {
+            const QJsonArray row = v.toArray();
+            if (row.size() < 3) continue;
+            const int dt = row[0].toString().remove('-').toInt();
+            const double cl = row[2].toString().toDouble();
+            if (dt > 0 && cl > 0) out.append({dt, cl});
+        }
+        return out;
+    };
+
+    auto applyBars = [this](const QString &k, bool idxFlag, const QVector<DailyBarLite> &bars) {
+        if (idxFlag) {
+            m_indexBars[k] = bars;
+            recomputePendingStocks();
+            if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
+                recomputeCachedStocks({m_snap.stockKey});
+            }
+        } else {
+            m_stockBarsCache[k] = bars;
+            DeviationInfo info = computeDeviation(k, bars);
+            if (info.valid) {
+                m_devCache[k] = info;
+                if (m_snap.stockKey == k) {
+                    m_snap.deviation = info;
+                    update();
+                }
+                emit deviationUpdated(k);
+            } else {
+                m_pendingCompute.insert(k);
+            }
+        }
+    };
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex, fromPrewarm, parseBars, applyBars]() {
         const QByteArray raw = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
 
-        auto parseBars = [&](const QByteArray &payload) -> QVector<DailyBarLite> {
-            const QJsonObject symObj = QJsonDocument::fromJson(payload).object().value("data").toObject().value(sym).toObject();
-            QJsonArray klines = symObj.value("qfqday").toArray();
-            if (klines.isEmpty()) klines = symObj.value("day").toArray();
-            QVector<DailyBarLite> out;
-            out.reserve(klines.size());
-            for (const QJsonValue &v : klines) {
-                const QJsonArray row = v.toArray();
-                if (row.size() < 3) continue;
-                const int dt = row[0].toString().remove('-').toInt();
-                const double cl = row[2].toString().toDouble();
-                if (dt > 0 && cl > 0) out.append({dt, cl});
-            }
-            return out;
-        };
-
-        auto applyBars = [&](const QVector<DailyBarLite> &bars) {
-            if (isIndex) {
-                m_indexBars[key] = bars;
-                recomputePendingStocks();
-                if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
-                    recomputeCachedStocks({m_snap.stockKey});
-                }
-            } else {
-                m_stockBarsCache[key] = bars;
-                DeviationInfo info = computeDeviation(key, bars);
-                if (info.valid) {
-                    m_devCache[key] = info;
-                    if (m_snap.stockKey == key) {
-                        m_snap.deviation = info;
-                        update();
-                    }
-                    emit deviationUpdated(key);
-                } else {
-                    m_pendingCompute.insert(key);
-                }
-            }
-        };
-
-        QVector<DailyBarLite> bars = (ok && !raw.isEmpty()) ? parseBars(raw) : QVector<DailyBarLite>{};
+        QVector<DailyBarLite> bars = (ok && !raw.isEmpty()) ? parseBars(raw, sym) : QVector<DailyBarLite>{};
         if (!bars.isEmpty()) {
             m_emBackfillInFlight.remove(key);
             if (fromPrewarm) {
                 m_prewarmActive = qMax(0, m_prewarmActive - 1);
                 pumpPrewarmQueue();
             }
-            applyBars(bars);
+            applyBars(key, isIndex, bars);
             return;
         }
 
@@ -299,9 +300,9 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool
             const QByteArray raw2 = reply2->readAll();
             const bool ok2 = (reply2->error() == QNetworkReply::NoError);
             reply2->deleteLater();
-            QVector<DailyBarLite> bars2 = (ok2 && !raw2.isEmpty()) ? parseBars(raw2) : QVector<DailyBarLite>{};
+            QVector<DailyBarLite> bars2 = (ok2 && !raw2.isEmpty()) ? parseBars(raw2, sym) : QVector<DailyBarLite>{};
             if (!bars2.isEmpty()) {
-                applyBars(bars2);
+                applyBars(key, isIndex, bars2);
             } else {
                 fetchTdxFallbackBarsForKey(key, isIndex);
             }
