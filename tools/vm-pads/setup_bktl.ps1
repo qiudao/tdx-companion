@@ -130,30 +130,27 @@ ColBaseMode=0
 "@
 }
 
-function Build-Col4Pane([int]$step, [int]$splitWhich, [int]$howToSplit, [string]$ratio, $spec) {
-    if ($spec.mode -eq 'zxg') {
-        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_ZX' 15 -1 '' 0 0 '' 1
-    } elseif ($spec.mode -eq 'ag') {
-        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_AG' ([int]$spec.gp_type) -1 '' ([int]$spec.zaf_mode) 1 ([string]$spec.col_string) 1
-    } else {
-        $bf = Find-BlockIndexByName $spec.block_name
-        if ($bf -lt 0) { throw "Block not found in blocknew.cfg: $($spec.block_name)" }
-        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_ZD' -1 $bf $spec.block_name 0 0 '' 1
-    }
-}
-
 $lay = $cfg.layout
-$bfFocus   = Find-BlockIndexByName $lay.focus_full_height_block
+$watchBlocks = @($lay.col3_watch_blocks)
+if ($watchBlocks.Count -ne 3) { throw "col3_watch_blocks must have exactly 3 block names" }
+
+$bfFocus   = Find-BlockIndexByName $lay.col4_focus_full_height_block
 $bfBotLeft = Find-BlockIndexByName $lay.bottom_left_block
 $bfTopMid  = Find-BlockIndexByName $lay.top_mid_block
 $bfBotMid  = Find-BlockIndexByName $lay.bottom_mid_block
-if ($bfFocus -lt 0) { throw "Focus block not found: $($lay.focus_full_height_block)" }
+$bfW0      = Find-BlockIndexByName $watchBlocks[0]
+$bfW1      = Find-BlockIndexByName $watchBlocks[1]
+$bfW2      = Find-BlockIndexByName $watchBlocks[2]
+
+foreach ($pair in @(@($lay.col4_focus_full_height_block,$bfFocus), @($watchBlocks[0],$bfW0), @($watchBlocks[1],$bfW1), @($watchBlocks[2],$bfW2))) {
+    if ($pair[1] -lt 0) { throw "Block not found in blocknew.cfg: $($pair[0])" }
+}
 
 $tl = $lay.top_left_board
 $rightRatio = "{0:F4}" -f [double]$lay.right_chart_ratio
 $rightW     = [int]$lay.right_chart_fixed_width
 
-# 4 equal block columns (left 2x2 + col3 full-height + col4 3-row) + right ZST/FXT (UnitNum=10)
+# 4 equal block columns (left 2x2 + col3 3-row watch blocks + col4 full-height focus) + right ZST/FXT (UnitNum=10)
 $header = @"
 [DEAFULTGP]
 Name=$($cfg.pad_name)
@@ -240,18 +237,19 @@ ZstAuction=0
 "@
 
 # Split left 4-col area 50/50 -> STEP0 (cols 1-2), STEP2 (cols 3-4)
-$step2 = Build-GridStep 2 0 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfFocus $lay.focus_full_height_block 0 0 '' 0
-# Split STEP2 50/50 -> STEP2 (col 3 full-height), STEP3 (col 4 -> will split into 3 rows)
-$step3 = Build-Col4Pane 3 2 1 '50.0000' $lay.col4_row1
+# STEP2 becomes Col 3 Row 1 (watchBlocks[0]) after STEP3 splits off Col 4
+$step2 = Build-GridStep 2 0 1 '50.0000' $watchBlocks[0] 'HQGRID_ZD' -1 $bfW0 $watchBlocks[0] 0 0 '' 1
+# Split STEP2 50/50 -> STEP2 (col 3 -> 3-row watch), STEP3 (col 4 -> 100% full-height focus block: 网络安全)
+$step3 = Build-GridStep 3 2 1 '50.0000' $lay.col4_focus_full_height_block 'HQGRID_ZD' -1 $bfFocus $lay.col4_focus_full_height_block 0 0 '' 1
 # Split STEP0 (cols 1-2) vertically 50/50 -> STEP0 (top), STEP4 (bottom)
 $step4 = Build-GridStep 4 0 -1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfBotLeft $lay.bottom_left_block 0 0 '' 0
 # Split top row (cols 1-2) 50/50 -> STEP0 (col 1 top), STEP5 (col 2 top)
 $step5 = Build-GridStep 5 0 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfTopMid $lay.top_mid_block 0 0 '' 0
 # Split bottom row (cols 1-2) 50/50 -> STEP4 (col 1 bottom), STEP6 (col 2 bottom)
 $step6 = Build-GridStep 6 4 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfBotMid $lay.bottom_mid_block 0 0 '' 0
-# Split col 4 (STEP3) into 3 equal rows: top 33.33% (STEP3), mid 33.33% (STEP7), bottom 33.33% (STEP8)
-$step7 = Build-Col4Pane 7 3 -1 '66.6667' $lay.col4_row2
-$step8 = Build-Col4Pane 8 7 -1 '50.0000' $lay.col4_row3
+# Split col 3 (STEP2) into 3 equal rows: top (STEP2=watch0), mid (STEP7=watch1), bottom (STEP8=watch2)
+$step7 = Build-GridStep 7 2 -1 '66.6667' $watchBlocks[1] 'HQGRID_ZD' -1 $bfW1 $watchBlocks[1] 0 0 '' 1
+$step8 = Build-GridStep 8 7 -1 '50.0000' $watchBlocks[2] 'HQGRID_ZD' -1 $bfW2 $watchBlocks[2] 0 0 '' 1
 
 $step9 = @"
 [STEP9]
