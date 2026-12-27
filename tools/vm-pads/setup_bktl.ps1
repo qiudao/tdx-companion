@@ -9,11 +9,11 @@ $ErrorActionPreference = 'Stop'
 $gbk = [System.Text.Encoding]::GetEncoding('gbk')
 
 $cfg = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$tdxRoot = $cfg.tdx_root
-$tdxExe  = $cfg.tdx_exe
-$blkDir  = Join-Path $tdxRoot 'blocknew'
-$padDir  = Join-Path $tdxRoot 'pad'
-$cfgPath = Join-Path $blkDir 'blocknew.cfg'
+$tdxRoot  = $cfg.tdx_root
+$tdxExe   = $cfg.tdx_exe
+$blkDir   = Join-Path $tdxRoot 'blocknew'
+$padDir   = Join-Path $tdxRoot 'pad'
+$cfgPath  = Join-Path $blkDir 'blocknew.cfg'
 $bktlPath = Join-Path $padDir ($cfg.pad_slot + '.sp')
 
 # 1. Force stop only target tdxw.exe so in-memory blocknew.cfg / bktl.sp won't overwrite on exit
@@ -56,9 +56,12 @@ function Find-BlockIndexByName([string]$name) {
 
 foreach ($mb in @($cfg.managed_blocks)) {
     $blkFile = Join-Path $blkDir ($mb.code + '.blk')
-    $keys = @($mb.stocks | ForEach-Object { $_.key })
-    $blkContent = if ($keys.Count -gt 0) { "`r`n" + ($keys -join "`r`n") + "`r`n" } else { "" }
-    [IO.File]::WriteAllText($blkFile, $blkContent, [System.Text.Encoding]::ASCII)
+    $preserve = ($mb.PSObject.Properties['preserve_if_exists'] -and $mb.preserve_if_exists -and (Test-Path $blkFile))
+    if (-not $preserve) {
+        $keys = @($mb.stocks | ForEach-Object { $_.key })
+        $blkContent = if ($keys.Count -gt 0) { "`r`n" + ($keys -join "`r`n") + "`r`n" } else { "" }
+        [IO.File]::WriteAllText($blkFile, $blkContent, [System.Text.Encoding]::ASCII)
+    }
 
     $newRec = New-Object byte[] 120
     $nb = $gbk.GetBytes($mb.name)
@@ -76,7 +79,8 @@ foreach ($mb in @($cfg.managed_blocks)) {
         $records.Add($newRec)
         $existIdx = $records.Count - 1
     }
-    Write-Output ("UPSERT_BLOCK[{0}] {1} ({2}.blk): {3} stocks" -f $existIdx, $mb.name, $mb.code, $keys.Count)
+    $cnt = if (Test-Path $blkFile) { (Get-Content $blkFile | Where-Object { $_.Trim() -ne '' }).Count } else { 0 }
+    Write-Output ("UPSERT_BLOCK[{0}] {1} ({2}.blk): {3} stocks" -f $existIdx, $mb.name, $mb.code, $cnt)
 }
 
 $ms = New-Object System.IO.MemoryStream
@@ -84,20 +88,73 @@ foreach ($rec in $records) { $ms.Write($rec, 0, 120) }
 [IO.File]::WriteAllBytes($cfgPath, $ms.ToArray())
 Write-Output ("WROTE_BLOCKNEW_CFG=" + $ms.Length + " bytes (" + $records.Count + " blocks)")
 
-# 4. Resolve BlockFlag indices for bktl.sp panes
+# 4. Helper to emit an HQGRID_UNIT pane
+function Build-GridStep([int]$step, [int]$splitWhich, [int]$howToSplit, [string]$ratio, [string]$unitStr, [string]$unitStyle, [int]$gpType, [int]$blkFlag, [string]$userBlkName, [int]$zafMode, [int]$privCol, [string]$colStr, [int]$canSwitch) {
+    $swBar = if ($canSwitch -eq 1) { 1 } else { 0 }
+    $swSch = if ($canSwitch -eq 1) { 4 } else { 0 }
+    $ubLine = if ($userBlkName) { "UserBlockName=$userBlkName`r`n" } else { "" }
+    return @"
+[STEP$step]
+SplitWhich=$splitWhich
+UnitStr=$unitStr
+UnitStr_Long=
+UnitDesc=
+UnitGlStr=
+UnitType=HQGRID_UNIT
+UnitStyle=$unitStyle
+HowToSplit=$howToSplit
+SplitRatio=$ratio
+ShowGpNo=1
+IsLocked=0
+Fixed_Width=0
+Fixed_Height=0
+IsCurrent=1
+OneCanShowSwitch=$canSwitch
+ShowRefreshBtn=0
+SwitchBarPos=$swBar
+SwitchBarScheme=$swSch
+GPType=$gpType
+BlockFlag=$blkFlag
+${ubLine}ZAFMode=$zafMode
+LineSelMode=0
+GridNoSwitch=0
+GridPrivateCol=$privCol
+ColString=$colStr
+MoreUnitDataInfo=
+UnitInClass1=
+Hided_Width=0
+Hided_Height=0
+CollapseFlag=0
+FoldArrowFlag=0
+ColBaseMode=0
+"@
+}
+
+function Build-Col4Pane([int]$step, [int]$splitWhich, [int]$howToSplit, [string]$ratio, $spec) {
+    if ($spec.mode -eq 'zxg') {
+        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_ZX' 15 -1 '' 0 0 '' 1
+    } elseif ($spec.mode -eq 'ag') {
+        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_AG' ([int]$spec.gp_type) -1 '' ([int]$spec.zaf_mode) 1 ([string]$spec.col_string) 1
+    } else {
+        $bf = Find-BlockIndexByName $spec.block_name
+        if ($bf -lt 0) { throw "Block not found in blocknew.cfg: $($spec.block_name)" }
+        return Build-GridStep $step $splitWhich $howToSplit $ratio $spec.title 'HQGRID_ZD' -1 $bf $spec.block_name 0 0 '' 1
+    }
+}
+
 $lay = $cfg.layout
 $bfFocus   = Find-BlockIndexByName $lay.focus_full_height_block
 $bfBotLeft = Find-BlockIndexByName $lay.bottom_left_block
 $bfTopMid  = Find-BlockIndexByName $lay.top_mid_block
 $bfBotMid  = Find-BlockIndexByName $lay.bottom_mid_block
-if ($bfFocus -lt 0) { throw "Focus block not found in blocknew.cfg: $($lay.focus_full_height_block)" }
+if ($bfFocus -lt 0) { throw "Focus block not found: $($lay.focus_full_height_block)" }
 
 $tl = $lay.top_left_board
 $rightRatio = "{0:F4}" -f [double]$lay.right_chart_ratio
 $rightW     = [int]$lay.right_chart_fixed_width
-$focusRatio = "{0:F4}" -f [double]$lay.focus_column_ratio
 
-$sp = @"
+# 4 equal block columns (left 2x2 + col3 full-height + col4 3-row) + right ZST/FXT (UnitNum=10)
+$header = @"
 [DEAFULTGP]
 Name=$($cfg.pad_name)
 ShowName=
@@ -123,7 +180,7 @@ GPSetCode_Code18=1_600817
 GPSetCode_Code19=1_600818
 GPSetCode_Code20=1_600819
 GPSetCode_Code21=0_002136
-UnitNum=7
+UnitNum=10
 KeyGuyToExtern=0
 ForceUseDS=0
 PadMaxCx=0
@@ -144,39 +201,11 @@ RelType2For1=0
 CTPGroupType=0
 AutoSize=0
 HideAreaByUnitStr=
-[STEP0]
-SplitWhich=-1
-UnitStr=$($tl.title)
-UnitStr_Long=
-UnitDesc=
-UnitGlStr=
-UnitType=HQGRID_UNIT
-UnitStyle=$($tl.unit_style)
-HowToSplit=0
-SplitRatio=100.0000
-ShowGpNo=1
-IsLocked=0
-Fixed_Width=0
-Fixed_Height=0
-IsCurrent=1
-OneCanShowSwitch=1
-ShowRefreshBtn=0
-SwitchBarPos=1
-SwitchBarScheme=4
-GPType=$($tl.gp_type)
-BlockFlag=-1
-ZAFMode=$($tl.zaf_mode)
-LineSelMode=0
-GridNoSwitch=0
-GridPrivateCol=1
-ColString=$($tl.col_string)
-MoreUnitDataInfo=
-UnitInClass1=
-Hided_Width=0
-Hided_Height=0
-CollapseFlag=0
-FoldArrowFlag=0
-ColBaseMode=0
+"@
+
+$step0 = Build-GridStep 0 -1 0 '100.0000' $tl.title $tl.unit_style ([int]$tl.gp_type) -1 '' ([int]$tl.zaf_mode) 1 ([string]$tl.col_string) 1
+
+$step1 = @"
 [STEP1]
 SplitWhich=0
 UnitStr=分时图
@@ -208,143 +237,24 @@ Hided_Height=0
 CollapseFlag=0
 FoldArrowFlag=0
 ZstAuction=0
-[STEP2]
-SplitWhich=0
-UnitStr=固定市场
-UnitStr_Long=
-UnitDesc=
-UnitGlStr=
-UnitType=HQGRID_UNIT
-UnitStyle=HQGRID_ZD
-HowToSplit=1
-SplitRatio=$focusRatio
-ShowGpNo=1
-IsLocked=0
-Fixed_Width=0
-Fixed_Height=0
-IsCurrent=1
-OneCanShowSwitch=0
-ShowRefreshBtn=0
-SwitchBarPos=0
-SwitchBarScheme=0
-GPType=-1
-BlockFlag=$bfFocus
-UserBlockName=$($lay.focus_full_height_block)
-ZAFMode=0
-LineSelMode=0
-GridNoSwitch=0
-GridPrivateCol=0
-ColString=
-MoreUnitDataInfo=
-UnitInClass1=
-Hided_Width=0
-Hided_Height=0
-CollapseFlag=0
-FoldArrowFlag=0
-ColBaseMode=0
-[STEP3]
-SplitWhich=0
-UnitStr=固定市场
-UnitStr_Long=
-UnitDesc=
-UnitGlStr=
-UnitType=HQGRID_UNIT
-UnitStyle=HQGRID_ZD
-HowToSplit=-1
-SplitRatio=50.0000
-ShowGpNo=1
-IsLocked=0
-Fixed_Width=0
-Fixed_Height=0
-IsCurrent=1
-OneCanShowSwitch=0
-ShowRefreshBtn=0
-SwitchBarPos=0
-SwitchBarScheme=0
-GPType=-1
-BlockFlag=$bfBotLeft
-UserBlockName=$($lay.bottom_left_block)
-ZAFMode=0
-LineSelMode=0
-GridNoSwitch=0
-GridPrivateCol=0
-ColString=
-MoreUnitDataInfo=
-UnitInClass1=
-Hided_Width=0
-Hided_Height=0
-CollapseFlag=0
-FoldArrowFlag=0
-ColBaseMode=0
-[STEP4]
-SplitWhich=0
-UnitStr=固定市场
-UnitStr_Long=
-UnitDesc=
-UnitGlStr=
-UnitType=HQGRID_UNIT
-UnitStyle=HQGRID_ZD
-HowToSplit=1
-SplitRatio=50.0000
-ShowGpNo=1
-IsLocked=0
-Fixed_Width=0
-Fixed_Height=0
-IsCurrent=1
-OneCanShowSwitch=0
-ShowRefreshBtn=0
-SwitchBarPos=0
-SwitchBarScheme=0
-GPType=-1
-BlockFlag=$bfTopMid
-UserBlockName=$($lay.top_mid_block)
-ZAFMode=0
-LineSelMode=0
-GridNoSwitch=0
-GridPrivateCol=0
-ColString=
-MoreUnitDataInfo=
-UnitInClass1=
-Hided_Width=0
-Hided_Height=0
-CollapseFlag=0
-FoldArrowFlag=0
-ColBaseMode=0
-[STEP5]
-SplitWhich=3
-UnitStr=固定市场
-UnitStr_Long=
-UnitDesc=
-UnitGlStr=
-UnitType=HQGRID_UNIT
-UnitStyle=HQGRID_ZD
-HowToSplit=1
-SplitRatio=50.0000
-ShowGpNo=1
-IsLocked=0
-Fixed_Width=0
-Fixed_Height=0
-IsCurrent=1
-OneCanShowSwitch=0
-ShowRefreshBtn=0
-SwitchBarPos=0
-SwitchBarScheme=0
-GPType=-1
-BlockFlag=$bfBotMid
-UserBlockName=$($lay.bottom_mid_block)
-ZAFMode=0
-LineSelMode=0
-GridNoSwitch=0
-GridPrivateCol=0
-ColString=
-MoreUnitDataInfo=
-UnitInClass1=
-Hided_Width=0
-Hided_Height=0
-CollapseFlag=0
-FoldArrowFlag=0
-ColBaseMode=0
-[STEP6]
+"@
+
+# Split left 4-col area 50/50 -> STEP0 (cols 1-2), STEP2 (cols 3-4)
+$step2 = Build-GridStep 2 0 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfFocus $lay.focus_full_height_block 0 0 '' 0
+# Split STEP2 50/50 -> STEP2 (col 3 full-height), STEP3 (col 4 -> will split into 3 rows)
+$step3 = Build-Col4Pane 3 2 1 '50.0000' $lay.col4_row1
+# Split STEP0 (cols 1-2) vertically 50/50 -> STEP0 (top), STEP4 (bottom)
+$step4 = Build-GridStep 4 0 -1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfBotLeft $lay.bottom_left_block 0 0 '' 0
+# Split top row (cols 1-2) 50/50 -> STEP0 (col 1 top), STEP5 (col 2 top)
+$step5 = Build-GridStep 5 0 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfTopMid $lay.top_mid_block 0 0 '' 0
+# Split bottom row (cols 1-2) 50/50 -> STEP4 (col 1 bottom), STEP6 (col 2 bottom)
+$step6 = Build-GridStep 6 4 1 '50.0000' '固定市场' 'HQGRID_ZD' -1 $bfBotMid $lay.bottom_mid_block 0 0 '' 0
+# Split col 4 (STEP3) into 3 equal rows: top 33.33% (STEP3), mid 33.33% (STEP7), bottom 33.33% (STEP8)
+$step7 = Build-Col4Pane 7 3 -1 '66.6667' $lay.col4_row2
+$step8 = Build-Col4Pane 8 7 -1 '50.0000' $lay.col4_row3
+
+$step9 = @"
+[STEP9]
 SplitWhich=1
 UnitStr=分析图
 UnitStr_Long=
@@ -380,9 +290,10 @@ FoldArrowFlag=0
 FxtUnitLockInit=1
 "@
 
-$sp = $sp -replace "`r?`n", "`r`n"
+$sp = (@($header, $step0, $step1, $step2, $step3, $step4, $step5, $step6, $step7, $step8, $step9) -join "`r`n") + "`r`n"
+$sp = $sp -replace "(`r`n){2,}", "`r`n"
 [IO.File]::WriteAllBytes($bktlPath, $gbk.GetBytes($sp))
-Write-Output ("WROTE_PAD=" + $bktlPath + " (" + (Get-Item $bktlPath).Length + " bytes)")
+Write-Output ("WROTE_PAD=" + $bktlPath + " (" + (Get-Item $bktlPath).Length + " bytes, UnitNum=10)")
 
 if (-not $NoRelaunch) {
     explorer.exe $tdxExe

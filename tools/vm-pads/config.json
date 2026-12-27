@@ -7,7 +7,6 @@
   "layout": {
     "right_chart_ratio": 18.125,
     "right_chart_fixed_width": 300,
-    "focus_column_ratio": 34.0,
     "top_left_board": {
       "title": "当日涨停榜(涨幅↓)",
       "unit_style": "HQGRID_AG",
@@ -18,7 +17,23 @@
     "top_mid_block": "历史牛股",
     "bottom_left_block": "超跌TOP300",
     "bottom_mid_block": "之前妖股",
-    "focus_full_height_block": "网络安全"
+    "focus_full_height_block": "网络安全",
+    "col4_row1": {
+      "title": "自选股",
+      "mode": "zxg"
+    },
+    "col4_row2": {
+      "title": "全市场成交额榜",
+      "mode": "ag",
+      "gp_type": 6,
+      "zaf_mode": 1,
+      "col_string": "10|14|6|36|35|9|"
+    },
+    "col4_row3": {
+      "title": "观察板块",
+      "mode": "block",
+      "block_name": "观察板块"
+    }
   },
   "managed_blocks": [
     {
@@ -43,6 +58,12 @@
         { "key": "0300454", "name": "深信服",   "note": "20cm网安+云计算大中军" },
         { "key": "1688561", "name": "奇安信",   "note": "20cm政企网安大中军" }
       ]
+    },
+    {
+      "name": "观察板块",
+      "code": "GCBK",
+      "preserve_if_exists": true,
+      "stocks": []
     }
   ]
 }
