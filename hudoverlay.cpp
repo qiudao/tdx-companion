@@ -221,67 +221,91 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool
     }
     m_emBackfillInFlight.insert(key);
 
-    // Single authoritative source: Tencent raw unadjusted daily kline (same vendor as qt.gtimg.cn live quotes)
+    // Primary source: proxy.finance.qq.com (fast, stable TLS); falls back to web.ifzq.gtimg.cn then local TDX agent
     const QString urlStr = QString(
-        "https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=%1,day,,,45").arg(sym);
+        "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param=%1,day,,,45,qfq").arg(sym);
     QNetworkRequest req{QUrl(urlStr)};
-    req.setTransferTimeout(6000);
+    req.setTransferTimeout(5000);
     req.setRawHeader("User-Agent", "Mozilla/5.0");
     QNetworkReply *reply = m_nam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, key, sym, isIndex, fromPrewarm]() {
-        m_emBackfillInFlight.remove(key);
-        if (fromPrewarm) {
-            m_prewarmActive = qMax(0, m_prewarmActive - 1);
-            pumpPrewarmQueue();
-        }
         const QByteArray raw = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
-        if (!ok || raw.isEmpty()) {
-            fetchTdxFallbackBarsForKey(key, isIndex);
-            return;
-        }
 
-        const QJsonObject symObj = QJsonDocument::fromJson(raw).object().value("data").toObject().value(sym).toObject();
-        QJsonArray klines = symObj.value("day").toArray();
-        if (klines.isEmpty()) klines = symObj.value("qfqday").toArray();
-        QVector<DailyBarLite> bars;
-        bars.reserve(klines.size());
-
-        for (const QJsonValue &v : klines) {
-            const QJsonArray row = v.toArray();
-            if (row.size() < 3) continue;
-            const int dt = row[0].toString().remove('-').toInt();
-            const double cl = row[2].toString().toDouble();
-            if (dt > 0 && cl > 0) {
-                bars.append({dt, cl});
+        auto parseBars = [&](const QByteArray &payload) -> QVector<DailyBarLite> {
+            const QJsonObject symObj = QJsonDocument::fromJson(payload).object().value("data").toObject().value(sym).toObject();
+            QJsonArray klines = symObj.value("qfqday").toArray();
+            if (klines.isEmpty()) klines = symObj.value("day").toArray();
+            QVector<DailyBarLite> out;
+            out.reserve(klines.size());
+            for (const QJsonValue &v : klines) {
+                const QJsonArray row = v.toArray();
+                if (row.size() < 3) continue;
+                const int dt = row[0].toString().remove('-').toInt();
+                const double cl = row[2].toString().toDouble();
+                if (dt > 0 && cl > 0) out.append({dt, cl});
             }
-        }
-        if (bars.isEmpty()) {
-            fetchTdxFallbackBarsForKey(key, isIndex);
-            return;
-        }
+            return out;
+        };
 
-        if (isIndex) {
-            m_indexBars[key] = bars;
-            recomputePendingStocks();
-            if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
-                recomputeCachedStocks({m_snap.stockKey});
-            }
-        } else {
-            m_stockBarsCache[key] = bars;
-            DeviationInfo info = computeDeviation(key, bars);
-            if (info.valid) {
-                m_devCache[key] = info;
-                if (m_snap.stockKey == key) {
-                    m_snap.deviation = info;
-                    update();
+        auto applyBars = [&](const QVector<DailyBarLite> &bars) {
+            if (isIndex) {
+                m_indexBars[key] = bars;
+                recomputePendingStocks();
+                if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
+                    recomputeCachedStocks({m_snap.stockKey});
                 }
-                emit deviationUpdated(key);
             } else {
-                m_pendingCompute.insert(key);
+                m_stockBarsCache[key] = bars;
+                DeviationInfo info = computeDeviation(key, bars);
+                if (info.valid) {
+                    m_devCache[key] = info;
+                    if (m_snap.stockKey == key) {
+                        m_snap.deviation = info;
+                        update();
+                    }
+                    emit deviationUpdated(key);
+                } else {
+                    m_pendingCompute.insert(key);
+                }
             }
+        };
+
+        QVector<DailyBarLite> bars = (ok && !raw.isEmpty()) ? parseBars(raw) : QVector<DailyBarLite>{};
+        if (!bars.isEmpty()) {
+            m_emBackfillInFlight.remove(key);
+            if (fromPrewarm) {
+                m_prewarmActive = qMax(0, m_prewarmActive - 1);
+                pumpPrewarmQueue();
+            }
+            applyBars(bars);
+            return;
         }
+
+        // Secondary online retry: web.ifzq.gtimg.cn
+        const QString backupUrl = QString(
+            "https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=%1,day,,,45").arg(sym);
+        QNetworkRequest req2{QUrl(backupUrl)};
+        req2.setTransferTimeout(5000);
+        req2.setRawHeader("User-Agent", "Mozilla/5.0");
+        QNetworkReply *reply2 = m_nam->get(req2);
+        connect(reply2, &QNetworkReply::finished, this, [this, reply2, key, sym, isIndex, fromPrewarm, parseBars, applyBars]() {
+            m_emBackfillInFlight.remove(key);
+            if (fromPrewarm) {
+                m_prewarmActive = qMax(0, m_prewarmActive - 1);
+                pumpPrewarmQueue();
+            }
+            const QByteArray raw2 = reply2->readAll();
+            const bool ok2 = (reply2->error() == QNetworkReply::NoError);
+            reply2->deleteLater();
+            QVector<DailyBarLite> bars2 = (ok2 && !raw2.isEmpty()) ? parseBars(raw2) : QVector<DailyBarLite>{};
+            if (!bars2.isEmpty()) {
+                applyBars(bars2);
+            } else {
+                fetchTdxFallbackBarsForKey(key, isIndex);
+            }
+        });
     });
 }
 
@@ -358,7 +382,12 @@ void HudOverlay::pumpPrewarmQueue() {
 void HudOverlay::fetchIndexBarsIfNeeded() {
     const QStringList idxKeys = {"1999998", "1000001", "1000688", "0399107", "0399102"};
     for (const QString &ik : idxKeys) {
-        if (m_indexBars.contains(ik)) continue;
+        if (m_indexBars.contains(ik) && !m_indexBars[ik].isEmpty()) {
+            // Re-fetch if cached index bars are stale vs live quote date (e.g. came from outdated local lday)
+            const int liveDt = m_liveIndexQuotes.value(ik).date;
+            const int lastDt = m_indexBars[ik].back().date;
+            if (liveDt <= 0 || lastDt >= liveDt - 5) continue;
+        }
         fetchEastmoneyBarsForKey(ik, true, false);
     }
 }
