@@ -13,7 +13,9 @@
       "gp_type": -1,
       "block_flag": 3448,
       "zaf_mode": 1,
-      "col_string": "14|6|10|36|35|9|"
+      "can_switch": 0,
+      "priv_col": 0,
+      "col_string": ""
     },
     "top_mid_block": "历史牛股",
     "bottom_left_block": "超跌TOP300",

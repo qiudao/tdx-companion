@@ -201,7 +201,9 @@ HideAreaByUnitStr=
 "@
 
 $tlBlockFlag = if ($tl.PSObject.Properties['block_flag']) { [int]$tl.block_flag } else { -1 }
-$step0 = Build-GridStep 0 -1 0 '100.0000' $tl.title $tl.unit_style ([int]$tl.gp_type) $tlBlockFlag '' ([int]$tl.zaf_mode) 1 ([string]$tl.col_string) 1
+$tlCanSwitch = if ($tl.PSObject.Properties['can_switch']) { [int]$tl.can_switch } else { 0 }
+$tlPrivCol   = if ($tl.PSObject.Properties['priv_col'])   { [int]$tl.priv_col }   else { 0 }
+$step0 = Build-GridStep 0 -1 0 '100.0000' $tl.title $tl.unit_style ([int]$tl.gp_type) $tlBlockFlag '' ([int]$tl.zaf_mode) $tlPrivCol ([string]$tl.col_string) $tlCanSwitch
 
 $step1 = @"
 [STEP1]
