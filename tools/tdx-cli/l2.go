@@ -31,6 +31,12 @@ var l2ViewerHTML []byte
 var cockpitHTML []byte
 
 func findRunningWindowsVM() string {
+	return findRunningWindowsVMForURL("")
+}
+
+// findRunningWindowsVMForURL returns the local Parallels Windows VM name only when
+// baseURL is empty or targets that VM's own IP (never when targeting a remote/bridge host like vold).
+func findRunningWindowsVMForURL(baseURL string) string {
 	out, err := exec.Command("/usr/local/bin/prlctl", "list", "-a", "-f").Output()
 	if err != nil {
 		return ""
@@ -41,8 +47,12 @@ func findRunningWindowsVM() string {
 		}
 		fields := strings.Fields(line)
 		if len(fields) >= 4 {
+			ip := fields[2]
 			name := strings.Join(fields[3:], " ")
 			if strings.Contains(strings.ToLower(name), "win") {
+				if baseURL != "" && (ip == "-" || ip == "" || !strings.Contains(baseURL, ip)) {
+					return ""
+				}
 				return name
 			}
 		}
@@ -355,7 +365,7 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 	_ = os.MkdirAll(filepath.Dir(outPath), 0755)
 
 	// Fast path on Windows / Parallels: save .csv.gz directly on Windows disk
-	vmName := findRunningWindowsVM()
+	vmName := findRunningWindowsVMForURL(c.BaseURL)
 	isLocalWinGz := runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(outPath), ".gz")
 	if vmName != "" || isLocalWinGz {
 		winTmp := `C:\Windows\Temp\tdx_l2_export.csv.gz`
@@ -508,8 +518,10 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	wantGz := strings.HasSuffix(strings.ToLower(outPath), ".gz")
+	isGzResp := strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip")
 	var reader io.Reader = resp.Body
-	if !strings.HasSuffix(strings.ToLower(outPath), ".gz") && strings.Contains(resp.Header.Get("Content-Encoding"), "gzip") {
+	if !wantGz && isGzResp {
 		gz, err := gzip.NewReader(resp.Body)
 		if err != nil {
 			return nil, err
@@ -521,14 +533,30 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 	if err != nil {
 		return nil, err
 	}
-	n, err := io.Copy(f, reader)
+	var dst io.Writer = f
+	var gzw *gzip.Writer
+	if wantGz && !isGzResp {
+		gzw, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
+		dst = gzw
+	}
+	n, err := io.Copy(dst, reader)
+	var gzCloseErr error
+	if gzw != nil {
+		gzCloseErr = gzw.Close()
+	}
 	closeErr := f.Close()
-	if err != nil || closeErr != nil {
+	if err != nil || gzCloseErr != nil || closeErr != nil {
 		_ = os.Remove(tmpLocal)
 		if err != nil {
 			return nil, err
 		}
+		if gzCloseErr != nil {
+			return nil, gzCloseErr
+		}
 		return nil, closeErr
+	}
+	if st, stErr := os.Stat(tmpLocal); stErr == nil {
+		n = st.Size()
 	}
 	if err := os.Rename(tmpLocal, outPath); err != nil {
 		_ = os.Remove(tmpLocal)
@@ -536,10 +564,19 @@ func exportCurrentStockL2(c *Client, httpClient *http.Client, outPath string, q 
 	}
 	tot, _ := strconv.Atoi(resp.Header.Get("X-Tdx-Total"))
 	scanMs, _ := strconv.ParseInt(resp.Header.Get("X-Tdx-Scan-Ms"), 10, 64)
+	ft, lt := "", ""
+	written := tot
+	if wantGz {
+		if f0, l0, cnt, ok := inspectGzipL2TimeSpan(outPath); ok {
+			ft, lt, written = f0, l0, cnt
+		}
+	}
 	return &l2ExportStats{
 		Stock:      resp.Header.Get("X-Tdx-Stock"),
 		TotalInMem: tot,
-		Written:    tot,
+		Written:    written,
+		FirstTime:  ft,
+		LastTime:   lt,
 		Bytes:      n,
 		ScanMs:     scanMs,
 	}, nil
@@ -1480,7 +1517,7 @@ func serveL2Viewer(c *Client, port int, openBrowser bool) error {
 	})
 
 	mux.HandleFunc("/api/l2.csv", func(w http.ResponseWriter, r *http.Request) {
-		vmName := findRunningWindowsVM()
+		vmName := findRunningWindowsVMForURL(c.BaseURL)
 		if vmName != "" {
 			ensureFullDayLoaded(c, httpClient, url.Values{})
 			winTmp := `C:\Windows\Temp\tdx_l2_serve.csv.gz`

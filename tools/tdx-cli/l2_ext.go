@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -101,7 +102,7 @@ func archiveCompanionBookGzip(c *Client, httpClient *http.Client, tdxKey, dateSt
 	q.Set("autoload", "1")
 	q.Set("format", "csv")
 
-	vmName := findRunningWindowsVM()
+	vmName := findRunningWindowsVMForURL(c.BaseURL)
 	isLocalWin := runtime.GOOS == "windows"
 	if vmName != "" || isLocalWin {
 		tmpLocal := outBookGzPath + ".tmp.gz"
@@ -176,20 +177,42 @@ func archiveCompanionBookGzip(c *Client, httpClient *http.Client, tdxKey, dateSt
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
-	n, copyErr := io.Copy(f, resp.Body)
+	isGzResp := strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip")
+	var dst io.Writer = f
+	var gzw *gzip.Writer
+	if !isGzResp {
+		gzw, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
+		dst = gzw
+	}
+	n, copyErr := io.Copy(dst, resp.Body)
+	var gzCloseErr error
+	if gzw != nil {
+		gzCloseErr = gzw.Close()
+	}
 	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil {
+	if copyErr != nil || gzCloseErr != nil || closeErr != nil {
 		_ = os.Remove(tmpLocal)
 		if copyErr != nil {
 			return 0, 0, 0, 0, copyErr
 		}
+		if gzCloseErr != nil {
+			return 0, 0, 0, 0, gzCloseErr
+		}
 		return 0, 0, 0, 0, closeErr
+	}
+	if st, stErr := os.Stat(tmpLocal); stErr == nil {
+		n = st.Size()
 	}
 	if err := os.Rename(tmpLocal, outBookGzPath); err != nil {
 		_ = os.Remove(tmpLocal)
 		return 0, 0, 0, 0, err
 	}
 	frames, _ := strconv.Atoi(resp.Header.Get("X-Tdx-Book-Frames"))
+	if frames == 0 {
+		if _, _, cnt, ok := inspectGzipL2TimeSpan(outBookGzPath); ok {
+			frames = cnt
+		}
+	}
 	return frames, 0, 0, n, nil
 }
 
@@ -266,7 +289,7 @@ func archiveCompanionTicksGzip(c *Client, httpClient *http.Client, minP, maxP fl
 		q.Set("exclude_seq", strconv.FormatUint(uint64(exclSeq), 10))
 	}
 
-	vmName := findRunningWindowsVM()
+	vmName := findRunningWindowsVMForURL(c.BaseURL)
 	isLocalWin := runtime.GOOS == "windows"
 	if vmName != "" || isLocalWin {
 		tmpLocal := outTicksGzPath + ".tmp.gz"
@@ -319,7 +342,59 @@ func archiveCompanionTicksGzip(c *Client, httpClient *http.Client, minP, maxP fl
 		return res.Written, res.FirstTime, res.LastTime, n, nil
 	}
 
-	return 0, "", "", 0, fmt.Errorf("requires running Windows VM or local Windows")
+	// Fallback direct HTTP streaming (e.g. remote bridge host like vold)
+	req, err := http.NewRequest("GET", c.BaseURL+"/data/l2-ticks?"+q.Encode(), nil)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		return 0, "", "", 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	tmpLocal := outTicksGzPath + ".tmp.gz"
+	_ = os.MkdirAll(filepath.Dir(outTicksGzPath), 0755)
+	f, err := os.Create(tmpLocal)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+	isGzResp := strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip")
+	var dst io.Writer = f
+	var gzw *gzip.Writer
+	if !isGzResp {
+		gzw, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
+		dst = gzw
+	}
+	n, copyErr := io.Copy(dst, resp.Body)
+	var gzCloseErr error
+	if gzw != nil {
+		gzCloseErr = gzw.Close()
+	}
+	closeErr := f.Close()
+	if copyErr != nil || gzCloseErr != nil || closeErr != nil {
+		_ = os.Remove(tmpLocal)
+		if copyErr != nil {
+			return 0, "", "", 0, copyErr
+		}
+		if gzCloseErr != nil {
+			return 0, "", "", 0, gzCloseErr
+		}
+		return 0, "", "", 0, closeErr
+	}
+	if st, stErr := os.Stat(tmpLocal); stErr == nil {
+		n = st.Size()
+	}
+	if err := os.Rename(tmpLocal, outTicksGzPath); err != nil {
+		_ = os.Remove(tmpLocal)
+		return 0, "", "", 0, err
+	}
+	ft, lt, cnt, _ := inspectGzipL2TimeSpan(outTicksGzPath)
+	return cnt, ft, lt, n, nil
 }
 
 func shouldArchiveTicks(mode, tdxKey string) bool {
