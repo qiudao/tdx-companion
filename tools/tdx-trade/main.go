@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -417,6 +418,132 @@ func resolveStockCode(query string) (market, code, name string, err error) {
 	return cands[0].mkt, cands[0].code, cands[0].name, nil
 }
 
+func isEightDigits(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasThreeDecimals(raw string) bool {
+	s := strings.TrimSpace(raw)
+	dot := strings.IndexByte(s, '.')
+	return dot >= 0 && len(s)-dot-1 >= 3
+}
+
+func isETFSymbol(code string) bool {
+	for _, pfx := range []string{"15", "16", "50", "51", "52", "56", "58"} {
+		if strings.HasPrefix(code, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func inferPriceScale(code, rawPrev, rawUp string) float64 {
+	if hasThreeDecimals(rawPrev) || hasThreeDecimals(rawUp) || isETFSymbol(code) {
+		return 1000.0
+	}
+	return 100.0
+}
+
+func inferLimitRatio(mkt, code, name string, oldPrev, oldUp float64) float64 {
+	if oldPrev > 0 && oldUp > oldPrev {
+		raw := (oldUp - oldPrev) / oldPrev
+		tiers := []float64{0.05, 0.10, 0.20, 0.30}
+		best := 0.0
+		bestDiff := 1.0
+		for _, t := range tiers {
+			if d := math.Abs(raw - t); d < bestDiff {
+				bestDiff = d
+				best = t
+			}
+		}
+		if best > 0 && bestDiff <= 0.025 {
+			return best
+		}
+	}
+	if mkt == "bj" {
+		return 0.30
+	}
+	if strings.HasPrefix(code, "30") || strings.HasPrefix(code, "68") {
+		return 0.20
+	}
+	if strings.Contains(strings.ToUpper(name), "ST") {
+		return 0.05
+	}
+	return 0.10
+}
+
+func calcLimitPrices(mkt string, prevClose, ratio, scale float64) (limitUp, limitDown float64) {
+	if mkt == "bj" {
+		limitUp = math.Floor(prevClose*(1.0+ratio)*scale+1e-9) / scale
+		limitDown = math.Ceil(prevClose*(1.0-ratio)*scale-1e-9) / scale
+		return
+	}
+	limitUp = math.Floor(prevClose*(1.0+ratio)*scale+0.5+1e-9) / scale
+	limitDown = math.Floor(prevClose*(1.0-ratio)*scale+0.5+1e-9) / scale
+	return
+}
+
+// parseTencentQuote parses a single qt.gtimg.cn payload for `today` (YYYYMMDD).
+// Before 09:15 call auction, qt.gtimg.cn still serves the previous trading day's packet
+// (parts[30] < today), where parts[3] (Now) is the previous day's close (= today's true PrevClose)
+// while parts[4]/parts[47]/parts[48] are two-days-ago prev_close and yesterday's limits.
+// In that window we roll PrevClose -> Now, recompute today's LimitUp/LimitDown, and return
+// cacheable=false so 09:15+ orders immediately fetch and cache the exchange's live packet.
+func parseTencentQuote(mkt, code, name, payload, today string) (q *Quote, cacheable bool, err error) {
+	parts := strings.Split(payload, "~")
+	if len(parts) < 49 {
+		return nil, false, fmt.Errorf("unexpected quote payload for %s%s", mkt, code)
+	}
+	parseF := func(idx int) float64 {
+		v, _ := strconv.ParseFloat(strings.TrimSpace(parts[idx]), 64)
+		return v
+	}
+	if name == "" {
+		name = code
+	}
+	nowPx := parseF(3)
+	oldPrev := parseF(4)
+	oldUp := parseF(47)
+	oldDn := parseF(48)
+	scale := inferPriceScale(code, parts[4], parts[47])
+
+	quoteTS := strings.TrimSpace(parts[30])
+	isStaleSession := len(quoteTS) >= 8 && isEightDigits(quoteTS[:8]) && today != "" && quoteTS[:8] < today
+
+	q = &Quote{
+		Market:    mkt,
+		Code:      code,
+		Name:      name,
+		Now:       nowPx,
+		PrevClose: oldPrev,
+		LimitUp:   oldUp,
+		LimitDown: oldDn,
+	}
+
+	if isStaleSession && nowPx > 0 {
+		ratio := inferLimitRatio(mkt, code, name, oldPrev, oldUp)
+		up, dn := calcLimitPrices(mkt, nowPx, ratio, scale)
+		q.PrevClose = nowPx
+		q.LimitUp = up
+		q.LimitDown = dn
+		return q, false, nil
+	}
+
+	if (q.LimitUp <= 0 || q.LimitDown <= 0) && q.PrevClose > 0 {
+		ratio := inferLimitRatio(mkt, code, name, oldPrev, oldUp)
+		q.LimitUp, q.LimitDown = calcLimitPrices(mkt, q.PrevClose, ratio, scale)
+	}
+	return q, !isStaleSession, nil
+}
+
 func fetchQuote(query string) (*Quote, error) {
 	mkt, code, name, err := resolveStockCode(query)
 	if err != nil {
@@ -432,28 +559,22 @@ func fetchQuote(query string) (*Quote, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := string(rawBytes)
-	parts := strings.Split(s, "~")
-	if len(parts) < 49 {
-		return nil, fmt.Errorf("unexpected quote payload for %s%s", mkt, code)
+	q, cacheable, err := parseTencentQuote(mkt, code, name, string(rawBytes), time.Now().Format("20060102"))
+	if err != nil {
+		return nil, err
 	}
-	parseF := func(idx int) float64 {
-		v, _ := strconv.ParseFloat(strings.TrimSpace(parts[idx]), 64)
-		return v
+	if cacheable {
+		storeCachedQuote(query, q)
+	} else if q.Code != "" {
+		// Cache only name -> code mapping; do not freeze pre-09:15 derived limit prices for the day.
+		if q.Name != "" {
+			qCache.NameCode[q.Name] = q.Code
+		}
+		if qTrim := strings.TrimSpace(query); qTrim != "" && !isSixDigits(qTrim) {
+			qCache.NameCode[qTrim] = q.Code
+		}
+		saveDailyCache(qCache)
 	}
-	if name == "" {
-		name = code
-	}
-	q := &Quote{
-		Market:    mkt,
-		Code:      code,
-		Name:      name,
-		Now:       parseF(3),
-		PrevClose: parseF(4),
-		LimitUp:   parseF(47),
-		LimitDown: parseF(48),
-	}
-	storeCachedQuote(query, q)
 	return q, nil
 }
 

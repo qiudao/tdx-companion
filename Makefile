@@ -18,10 +18,12 @@ run: build
 
 cli:
 	cd tools/tdx-cli && go build -ldflags="-s -w" -o tdx-cli .
+	cd tools/tdx-trade && go build -ldflags="-s -w" -o tdx-trade .
 
 cli-install: cli
 	mkdir -p "$(HOME)/.local/bin"
 	install -m 755 tools/tdx-cli/tdx-cli "$(HOME)/.local/bin/tdx-cli"
+	install -m 755 tools/tdx-trade/tdx-trade "$(HOME)/.local/bin/tdx-trade"
 	install -m 755 tools/tdx-l2-daily.sh "$(HOME)/.local/bin/tdx-l2-daily"
 	install -m 755 tools/tdx-l2-analyze.py "$(HOME)/.local/bin/tdx-l2-analyze"
 
