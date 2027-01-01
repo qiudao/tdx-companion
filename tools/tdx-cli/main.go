@@ -13,13 +13,14 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `tdx-cli — macOS 端通达信数据与控制 CLI（直连 win-agent:19876）
 
 用法:
-  tdx-cli dev [代码或名称...] [flags]   计算严重异动偏离值（不传参数自动查通达信当前看盘股）
+  tdx-cli dev [代码或名称...] [flags]   计算严重异动偏离值（默认直连腾讯前复权日K+实时行情；不传参数自动查通达信当前看盘股）
     --scan          全市场扫描触发/逼近严重异动的股票
     --min float     --scan 时的最小 偏10 阈值（默认 80.0）
     --date int      指定历史截止日期 YYYYMMDD
     --detail        打印 D1~D10 偏离明细
     --json          JSON 格式输出
     --bars int      读取末尾K线根数（默认 45）
+    --tdx           强制使用本地通达信 win-agent .day 日线计算
 
   tdx-cli health                        查看 win-agent 健康状态与最新日线日期
   tdx-cli status                        查看通达信当前正在查看的股票
@@ -68,6 +69,25 @@ func resolveArgToSpec(arg string, nameToKey map[string]string) (*BoardSpec, erro
 	return nil, fmt.Errorf("无法解析股票代码或名称: %s", arg)
 }
 
+// reorderFlagsFirst allows flags anywhere on CLI (e.g. `tdx-cli dev 天融信 --detail`).
+func reorderFlagsFirst(args []string, boolFlags map[string]bool) []string {
+	var flagsPart, posPart []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			flagsPart = append(flagsPart, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && !boolFlags[name] && i+1 < len(args) {
+				flagsPart = append(flagsPart, args[i+1])
+				i++
+			}
+		} else {
+			posPart = append(posPart, a)
+		}
+	}
+	return append(flagsPart, posPart...)
+}
+
 func cmdDev(c *Client, args []string) error {
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
 	scan := fs.Bool("scan", false, "全市场扫描")
@@ -76,15 +96,33 @@ func cmdDev(c *Client, args []string) error {
 	detail := fs.Bool("detail", false, "打印 D1~D10 明细")
 	asJSON := fs.Bool("json", false, "JSON 输出")
 	nBars := fs.Int("bars", 45, "读取末尾K线根数")
-	if err := fs.Parse(args); err != nil {
+	useTdx := fs.Bool("tdx", false, "强制使用本地通达信 win-agent .day 数据")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"scan": true, "detail": true, "json": true, "tdx": true, "h": true, "help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
 
-	health, err := c.Health()
-	if err != nil {
-		return fmt.Errorf("连接 win-agent 失败 (%s): %w", c.BaseURL, err)
+	if *scan && !*useTdx {
+		return runOnlineScan(*minDev, *targetDate, *nBars, *asJSON)
 	}
-	keyToName, nameToKey := c.LoadSymbols()
+
+	var (
+		health    *HealthResp
+		keyToName = map[string]string{}
+		nameToKey = map[string]string{}
+	)
+	if c != nil {
+		if h, err := c.Health(); err == nil {
+			health = h
+			keyToName, nameToKey = c.LoadSymbols()
+		} else if *useTdx {
+			return fmt.Errorf("连接 win-agent 失败 (%s): %w", c.BaseURL, err)
+		}
+	} else if *useTdx {
+		return fmt.Errorf("未检测到运行中的通达信 win-agent，无法使用 --tdx 模式")
+	}
 
 	if *scan {
 		return runScan(c, health, keyToName, *minDev, *targetDate, *nBars, *asJSON)
@@ -92,10 +130,17 @@ func cmdDev(c *Client, args []string) error {
 
 	targets := fs.Args()
 	if len(targets) == 0 {
+		if health == nil {
+			return fmt.Errorf("未传入股票代码，且通达信 win-agent 未连接（可直接传股名如: tdx-cli dev 天融信）")
+		}
 		if health.TdxStock == "" {
 			return fmt.Errorf("未传入股票代码，且通达信当前窗口未识别到个股（标题: %q）", health.TdxTitle)
 		}
 		targets = []string{health.TdxStock}
+	}
+
+	if !*useTdx {
+		return runOnlineDev(targets, keyToName, nameToKey, *targetDate, *nBars, *detail, *asJSON)
 	}
 
 	idxCache := map[string][]Bar{}
@@ -155,6 +200,113 @@ func cmdDev(c *Client, args []string) error {
 	}
 
 	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(results)
+	}
+	return nil
+}
+
+func runOnlineDev(targets []string, keyToName, nameToKey map[string]string, targetDate, nBars int, detail, asJSON bool) error {
+	type resolvedItem struct {
+		spec *BoardSpec
+		name string
+	}
+	resolved := make([]resolvedItem, 0, len(targets))
+	quoteKeys := make([]string, 0, len(targets)*2+4)
+	for _, raw := range targets {
+		if spec, err := resolveArgToSpec(raw, nameToKey); err == nil {
+			nm := keyToName[spec.Key]
+			if nm == "" && !isAllDigits(strings.TrimSpace(raw)) {
+				nm = strings.TrimSpace(raw)
+			}
+			resolved = append(resolved, resolvedItem{spec: spec, name: nm})
+			quoteKeys = append(quoteKeys, spec.Key, spec.IdxKey)
+			if spec.FallbackKey != "" {
+				quoteKeys = append(quoteKeys, spec.FallbackKey)
+			}
+			continue
+		}
+		spec, nm, err := resolveOnlineSymbol(raw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[跳过] %v\n", err)
+			continue
+		}
+		if nm == "" {
+			nm = keyToName[spec.Key]
+		}
+		resolved = append(resolved, resolvedItem{spec: spec, name: nm})
+		quoteKeys = append(quoteKeys, spec.Key, spec.IdxKey)
+		if spec.FallbackKey != "" {
+			quoteKeys = append(quoteKeys, spec.FallbackKey)
+		}
+	}
+
+	liveQuotes := fetchTencentLiveQuotes(quoteKeys)
+	idxCache := map[string][]Bar{}
+	getIdx := func(spec *BoardSpec) ([]Bar, string, string, error) {
+		if b, ok := idxCache[spec.IdxKey]; ok && len(b) > 0 {
+			return b, spec.IdxKey, spec.IdxName, nil
+		}
+		b, err := fetchTencentDailyBars(spec.IdxKey, nBars+15)
+		if err == nil && len(b) > 0 {
+			lq, ok := liveQuotes[spec.IdxKey]
+			b = mergeLiveQuoteIntoBars(b, lq, ok)
+			idxCache[spec.IdxKey] = b
+			return b, spec.IdxKey, spec.IdxName, nil
+		}
+		if spec.FallbackKey != "" {
+			if fb, ok := idxCache[spec.FallbackKey]; ok && len(fb) > 0 {
+				return fb, spec.FallbackKey, spec.FallbackNm, nil
+			}
+			fb, err2 := fetchTencentDailyBars(spec.FallbackKey, nBars+15)
+			if err2 == nil && len(fb) > 0 {
+				lq, ok := liveQuotes[spec.FallbackKey]
+				fb = mergeLiveQuoteIntoBars(fb, lq, ok)
+				idxCache[spec.FallbackKey] = fb
+				return fb, spec.FallbackKey, spec.FallbackNm, nil
+			}
+		}
+		return nil, "", "", fmt.Errorf("获取腾讯基准指数 %s 失败: %w", spec.IdxKey, err)
+	}
+
+	if !asJSON {
+		fmt.Println("[数据源: 腾讯前复权日K + 实时行情 (proxy.finance.qq.com + qt.gtimg.cn)]")
+	}
+
+	results := make([]*DeviationResult, 0, len(resolved))
+	for _, it := range resolved {
+		stkBars, err := fetchTencentDailyBars(it.spec.Key, nBars+15)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[%s%s] %v\n", strings.ToUpper(it.spec.Mkt), it.spec.Code, err)
+			continue
+		}
+		lq, hasLQ := liveQuotes[it.spec.Key]
+		stkBars = mergeLiveQuoteIntoBars(stkBars, lq, hasLQ)
+
+		idxBars, idxKey, idxName, err := getIdx(it.spec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[%s%s] %v\n", strings.ToUpper(it.spec.Mkt), it.spec.Code, err)
+			continue
+		}
+		nm := it.name
+		if nm == "" {
+			if _, onlineNm, e := resolveOnlineSymbol(it.spec.Code); e == nil {
+				nm = onlineNm
+			}
+		}
+		res, err := CalcDeviation(it.spec, nm, stkBars, idxBars, idxKey, idxName, targetDate, detail)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[%s%s] 计算失败: %v\n", strings.ToUpper(it.spec.Mkt), it.spec.Code, err)
+			continue
+		}
+		results = append(results, res)
+		if !asJSON {
+			printResult(res, detail)
+		}
+	}
+
+	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(results)
@@ -256,8 +408,8 @@ func printResult(r *DeviationResult, detail bool) {
 		r.Date, r.Open, r.High, r.Low, r.Close, r.PctToday, r.IndexClose)
 	fmt.Printf("偏10: %+.2f%% (N10=%d, 基准日=%d, 基准价=%.2f, 基准指=%.2f) | 10日严重异动: %s\n",
 		r.Dev10, r.N10, r.BaseDate10, r.BaseClose10, r.BaseIdx10, trig10)
-	fmt.Printf("价100: %.2f | 明100: %.2f (明日基准日=%d, 基准价=%.2f)\n",
-		r.Price100, r.Tomorrow100, r.TomorrowBase10, r.TomorrowBaseC)
+	fmt.Printf("价100: %.2f | 明100: %.2f (明日基准日=%d, 基准价=%.2f) | 后100: %.2f\n",
+		r.Price100, r.Tomorrow100, r.TomorrowBase10, r.TomorrowBaseC, r.Day2_100)
 	fmt.Printf("偏30: %+.2f%% (N30=%d, 基准日=%d, 基准价=%.2f) | 30日严重异动: %s\n",
 		r.Dev30, r.N30, r.BaseDate30, r.BaseClose30, trig30)
 	fmt.Printf("价200: %.2f | 明200: %.2f\n", r.Price200, r.Tomorrow200)
@@ -349,6 +501,14 @@ func main() {
 		return
 	}
 
+	if sub == "dev" || sub == "deviation" {
+		c, _ := NewClient()
+		if err := cmdDev(c, os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	c, err := NewClient()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
@@ -356,8 +516,6 @@ func main() {
 	}
 
 	switch sub {
-	case "dev", "deviation":
-		err = cmdDev(c, os.Args[2:])
 	case "health":
 		var h *HealthResp
 		h, err = c.Health()

@@ -127,7 +127,7 @@ void HudOverlay::requestDeviations(const QStringList &stockKeys) {
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
     for (const QString &k : stockKeys) {
-        if (k.size() == 7 && !m_stockBarsCache.contains(k)) {
+        if (k.size() == 7 && (!m_stockBarsCache.contains(k) || isBarsCacheStale(k, m_stockBarsCache.value(k)))) {
             fetchStockBarsForDeviation(k);
         }
     }
@@ -139,14 +139,21 @@ void HudOverlay::updateLiveQuotes(const QMap<QString, PeerQuote> &quotes) {
         const PeerQuote &q = it.value();
         if (q.price > 0 && q.tradeDate > 0) {
             m_liveStockQuotes[it.key()] = {q.tradeDate, q.price};
-            if (m_stockBarsCache.contains(it.key())) {
+        }
+    }
+    fetchIndexBarsIfNeeded();
+    fetchLiveIndexQuotes();
+    for (auto it = quotes.begin(); it != quotes.end(); ++it) {
+        const PeerQuote &q = it.value();
+        if (q.price > 0 && q.tradeDate > 0) {
+            if (m_stockBarsCache.contains(it.key()) &&
+                !isBarsCacheStale(it.key(), m_stockBarsCache.value(it.key()))) {
                 changedKeys.append(it.key());
             } else {
                 fetchStockBarsForDeviation(it.key());
             }
         }
     }
-    fetchLiveIndexQuotes();
     if (!changedKeys.isEmpty()) {
         recomputeCachedStocks(changedKeys);
     }
@@ -194,9 +201,15 @@ void HudOverlay::fetchLiveIndexQuotes() {
             }
         }
         if (updated) {
+            fetchIndexBarsIfNeeded();
             recomputePendingStocks();
-            if (!m_snap.stockKey.isEmpty() && m_stockBarsCache.contains(m_snap.stockKey)) {
-                recomputeCachedStocks({m_snap.stockKey});
+            if (!m_snap.stockKey.isEmpty()) {
+                if (m_stockBarsCache.contains(m_snap.stockKey) &&
+                    !isBarsCacheStale(m_snap.stockKey, m_stockBarsCache.value(m_snap.stockKey))) {
+                    recomputeCachedStocks({m_snap.stockKey});
+                } else {
+                    fetchStockBarsForDeviation(m_snap.stockKey);
+                }
             }
         }
     });
@@ -246,6 +259,9 @@ void HudOverlay::fetchEastmoneyBarsForKey(const QString &key, bool isIndex, bool
     };
 
     auto applyBars = [this](const QString &k, bool idxFlag, const QVector<DailyBarLite> &bars) {
+        const int liveDt = latestLiveTradeDate();
+        const int markDt = (liveDt > 0) ? liveDt : (!bars.isEmpty() ? bars.back().date : 0);
+        if (markDt > 0) m_barsFetchedTradeDate[k] = markDt;
         if (idxFlag) {
             m_indexBars[k] = bars;
             recomputePendingStocks();
@@ -333,6 +349,9 @@ void HudOverlay::fetchTdxFallbackBarsForKey(const QString &key, bool isIndex) {
             if (dt > 0 && cl > 0) bars.append({dt, cl});
         }
         if (bars.isEmpty()) return;
+        const int liveDt = latestLiveTradeDate();
+        const int markDt = (liveDt > 0) ? liveDt : bars.back().date;
+        if (markDt > 0) m_barsFetchedTradeDate[key] = markDt;
 
         if (isIndex) {
             m_indexBars[key] = bars;
@@ -357,13 +376,38 @@ void HudOverlay::fetchTdxFallbackBarsForKey(const QString &key, bool isIndex) {
     });
 }
 
+int HudOverlay::latestLiveTradeDate() const {
+    int maxDt = 0;
+    for (auto it = m_liveIndexQuotes.constBegin(); it != m_liveIndexQuotes.constEnd(); ++it) {
+        if (it.value().date > maxDt) maxDt = it.value().date;
+    }
+    for (auto it = m_liveStockQuotes.constBegin(); it != m_liveStockQuotes.constEnd(); ++it) {
+        if (it.value().date > maxDt) maxDt = it.value().date;
+    }
+    return maxDt;
+}
+
+bool HudOverlay::isBarsCacheStale(const QString &key, const QVector<DailyBarLite> &bars) const {
+    if (bars.isEmpty()) return true;
+    const int liveDt = latestLiveTradeDate();
+    if (liveDt <= 0) return false;
+    // Whenever a new trading day arrives (liveDt > fetchedTradeDate), refresh historical K-lines once
+    // so intermediate trading days are never skipped across multi-day app uptime.
+    const int fetchedDt = m_barsFetchedTradeDate.value(key, 0);
+    if (fetchedDt < liveDt && bars.back().date < liveDt) {
+        return true;
+    }
+    return false;
+}
+
 void HudOverlay::prewarmWatchlist(const QStringList &stockKeys) {
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
     QSet<QString> queued(m_prewarmQueue.begin(), m_prewarmQueue.end());
     for (const QString &k : stockKeys) {
         if (k.size() != 7) continue;
-        if (m_stockBarsCache.contains(k) || m_emBackfillInFlight.contains(k) || queued.contains(k)) continue;
+        const bool fresh = m_stockBarsCache.contains(k) && !isBarsCacheStale(k, m_stockBarsCache.value(k));
+        if (fresh || m_emBackfillInFlight.contains(k) || queued.contains(k)) continue;
         m_prewarmQueue.append(k);
         queued.insert(k);
     }
@@ -374,7 +418,8 @@ void HudOverlay::pumpPrewarmQueue() {
     static constexpr int kMaxPrewarmConcurrent = 6;
     while (m_prewarmActive < kMaxPrewarmConcurrent && !m_prewarmQueue.isEmpty()) {
         const QString key = m_prewarmQueue.takeFirst();
-        if (m_stockBarsCache.contains(key) || m_emBackfillInFlight.contains(key)) continue;
+        const bool fresh = m_stockBarsCache.contains(key) && !isBarsCacheStale(key, m_stockBarsCache.value(key));
+        if (fresh || m_emBackfillInFlight.contains(key)) continue;
         m_prewarmActive++;
         fetchEastmoneyBarsForKey(key, false, true);
     }
@@ -383,11 +428,8 @@ void HudOverlay::pumpPrewarmQueue() {
 void HudOverlay::fetchIndexBarsIfNeeded() {
     const QStringList idxKeys = {"1999998", "1000001", "1000688", "0399107", "0399102"};
     for (const QString &ik : idxKeys) {
-        if (m_indexBars.contains(ik) && !m_indexBars[ik].isEmpty()) {
-            // Re-fetch if cached index bars are stale vs live quote date (e.g. came from outdated local lday)
-            const int liveDt = m_liveIndexQuotes.value(ik).date;
-            const int lastDt = m_indexBars[ik].back().date;
-            if (liveDt <= 0 || lastDt >= liveDt - 5) continue;
+        if (m_indexBars.contains(ik) && !isBarsCacheStale(ik, m_indexBars[ik])) {
+            continue;
         }
         fetchEastmoneyBarsForKey(ik, true, false);
     }
@@ -397,7 +439,8 @@ void HudOverlay::fetchStockBarsForDeviation(const QString &stockKey) {
     if (stockKey.size() != 7) return;
     fetchIndexBarsIfNeeded();
     fetchLiveIndexQuotes();
-    if (m_stockBarsCache.contains(stockKey)) {
+    if (m_stockBarsCache.contains(stockKey) &&
+        !isBarsCacheStale(stockKey, m_stockBarsCache.value(stockKey))) {
         DeviationInfo info = computeDeviation(stockKey, m_stockBarsCache.value(stockKey));
         if (info.valid) {
             m_devCache[stockKey] = info;
@@ -553,8 +596,13 @@ DeviationInfo HudOverlay::computeDeviation(const QString &stockKey, const QVecto
     const double maxD30 = qMax(dynD30, fixD30);
     const auto &base30 = ref(effN30);
 
-    // 今日临界价
-    const double price100 = ceil2(base10.c * (cur.idx / base10.idx + 1.0));
+    // 今日临界价：取 1..10 日全子区间最小触发价
+    double minP100 = base10.c * (cur.idx / base10.idx + 1.0);
+    for (int k = 1; k <= 10; ++k) {
+        const auto &r = ref(k);
+        minP100 = qMin(minP100, r.c * (cur.idx / r.idx + 1.0));
+    }
+    const double price100 = ceil2(minP100);
     const double price200 = ceil2(base30.c * (cur.idx / base30.idx + 2.0));
 
     // 明日临界价（假设指数不变，基准范围 k=0..9）

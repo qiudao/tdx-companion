@@ -49,6 +49,7 @@ type DeviationResult struct {
 	Triggered10    bool     `json:"triggered10"`
 	Price100       float64  `json:"price100"`
 	Tomorrow100    float64  `json:"tomorrow100"`
+	Day2_100       float64  `json:"day2_100"`
 	TomorrowBase10 int      `json:"tomorrow_base_date10"`
 	TomorrowBaseC  float64  `json:"tomorrow_base_close10"`
 	Dev30          float64  `json:"dev30"`
@@ -209,8 +210,15 @@ func CalcDeviation(spec *BoardSpec, name string, stkBars []Bar, idxBars []Bar, i
 	}
 	base30 := ref(effN30)
 
-	// 今日临界价
-	price100 := ceil2(base10.bar.Close * (cur.idx/base10.idx + 1.0))
+	// 今日临界价：取 1..10 日全子区间最小触发价
+	minP100 := base10.bar.Close * (cur.idx/base10.idx + 1.0)
+	for k := 1; k <= 10; k++ {
+		r := ref(k)
+		if v := r.bar.Close * (cur.idx/r.idx + 1.0); v < minP100 {
+			minP100 = v
+		}
+	}
+	price100 := ceil2(minP100)
 	price200 := ceil2(base30.bar.Close * (cur.idx/base30.idx + 2.0))
 
 	// 明日10日临界价（假设指数不变）
@@ -226,6 +234,16 @@ func CalcDeviation(spec *BoardSpec, name string, stkBars []Bar, idxBars []Bar, i
 	}
 	tomorrow100 := ceil2(minM10)
 	tomorrowBase10 := ref(minM10K)
+
+	// 后日10日临界价（假设指数不变，滚出 T-9）
+	minD2_10 := cur.bar.Close * 2.0
+	for k := 1; k <= 8; k++ {
+		r := ref(k)
+		if v := r.bar.Close * (cur.idx/r.idx + 1.0); v < minD2_10 {
+			minD2_10 = v
+		}
+	}
+	day2_100 := ceil2(minD2_10)
 
 	// 明日30日临界价（假设指数不变）
 	minC29 := cur.bar.Close
@@ -265,6 +283,7 @@ func CalcDeviation(spec *BoardSpec, name string, stkBars []Bar, idxBars []Bar, i
 		Triggered10:    trigN10 > 0,
 		Price100:       price100,
 		Tomorrow100:    tomorrow100,
+		Day2_100:       day2_100,
 		TomorrowBase10: tomorrowBase10.bar.Date,
 		TomorrowBaseC:  tomorrowBase10.bar.Close,
 		Dev30:          maxD30,

@@ -127,6 +127,8 @@ private:
     QString dbPath() const;
     static QString toTencentSymbol(const QString &key);
     static QString toEastmoneySecid(const QString &key);
+    int latestLiveTradeDate() const;
+    bool isBarsCacheStale(const QString &key, const QVector<DailyBarLite> &bars) const;
     void fetchIndexBarsIfNeeded();
     void fetchLiveIndexQuotes();
     void fetchStockBarsForDeviation(const QString &stockKey);
@@ -153,6 +155,7 @@ private:
     QMap<QString, DailyBarLite> m_liveIndexQuotes;
     QMap<QString, DailyBarLite> m_liveStockQuotes;
     QMap<QString, QVector<DailyBarLite>> m_stockBarsCache;
+    QMap<QString, int> m_barsFetchedTradeDate;
     QMap<QString, DeviationInfo> m_devCache;
     QSet<QString> m_inFlight;
     QSet<QString> m_emBackfillInFlight;
