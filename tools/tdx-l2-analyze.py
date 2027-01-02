@@ -16,6 +16,8 @@ Features:
   6. Super-order (>=800w RMB) tracker with exact matched cancel timestamp & latency.
 """
 import argparse
+import bisect
+import concurrent.futures
 import csv
 import glob
 import gzip
@@ -86,6 +88,21 @@ def resolve_target_file(query: str, date_filter: str, cache_dir: str) -> str:
         if it["stock"] == q or q in it["stock"] or q in it["file"]:
             return it["path"]
     raise FileNotFoundError(f"未在 {cache_dir} 找到匹配 '{query}' (date={date_filter or 'latest'}) 的 .csv.gz 归档文件")
+
+
+def resolve_target_files(query: str, cache_dir: str, max_days: int = 5):
+    """Return up to max_days chronological (oldest -> newest) archive paths matching query."""
+    if os.path.isfile(query):
+        return [query]
+    items = list_archives(cache_dir)
+    q = query.strip()
+    exact = [it for it in items if it["stock"] == q]
+    matched = exact if exact else [it for it in items if q in it["stock"] or q in it["file"]]
+    if not matched:
+        raise FileNotFoundError(f"未在 {cache_dir} 找到匹配 '{query}' 的 .csv.gz 归档文件")
+    # items are sorted reverse by date; pick latest max_days then sort ascending
+    picked = sorted(matched[:max_days], key=lambda x: x["date"])
+    return [it["path"] for it in picked]
 
 
 def to_sec(t: str) -> int:
@@ -250,25 +267,40 @@ def load_companion_trades(order_path: str, dec: int, first_order_t: str = "09:15
     return out
 
 
-def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
+def load_companion_ticks(order_path: str, dec: int, orders_by_seq: dict = None, top_n: int = 12):
     """
-    Load single-trade Level-2 executions (_ticks.csv.gz, #FUNC_Tick2) containing buy_seq & sell_seq,
-    and reconstruct true institutional aggressive sweeps (逐笔还原) by order sequence ID.
+    Load single-trade Level-2 executions (_ticks.csv.gz, #FUNC_Tick2) containing buy_seq & sell_seq:
+      1. Reconstruct aggressive institutional sweeps by order sequence ID.
+      2. Full-scope seq-joined flow (orders <-> ticks): Active + Passive fills tiered by parent order size,
+         plus Big-Order VWAP vs Retail VWAP and Top filled passive walls.
+      3. Suspected block-cross / self-trade detector (<=2s paired fills >=300w RMB).
+      4. Price-level Big-Order vs Retail cost profile (7 bands).
+      5. Hidden split-order burst clustering (3s rapid mid-order sweeps <100w each, >=200w total).
     """
     if not order_path.endswith(".csv.gz"):
         return None
     k_path = order_path[:-7] + "_ticks.csv.gz"
     if not os.path.isfile(k_path):
         return None
+    if orders_by_seq is None:
+        orders_by_seq = {}
 
+    # Pass 1: stream all regular ticks into compact list & accumulate per-seq filled totals
+    raw_ticks = []  # (sec, t, p, sh, amt, bs, bseq, sseq)
     tick_cnt = 0
     first_t = last_t = ""
     act_b_amt = act_s_amt = act_n_amt = after_amt = 0.0
-    uniq_b = set()
-    uniq_s = set()
+    bseq_tot_amt = defaultdict(float)
+    sseq_tot_amt = defaultdict(float)
+    bseq_tot_sh = defaultdict(int)
+    sseq_tot_sh = defaultdict(int)
     # Reconstruct aggressive orders: seq -> [first_t, p_min, p_max, sh, amt, fills]
     agg_buy = {}
     agg_sell = {}
+    # Track pair fills (bseq, sseq) -> [amt, sh, first_t, last_p] for cross/self-trade detection
+    pair_fills = defaultdict(lambda: [0.0, 0, "", 0.0])
+    min_px = 1e18
+    max_px = 0.0
 
     with gzip.open(k_path, "rt", encoding="utf-8") as f:
         rd = csv.reader(f)
@@ -294,10 +326,25 @@ def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
                 first_t = t
             last_t = t
             tick_cnt += 1
+            sec = to_sec(t)
+            if p < min_px: min_px = p
+            if p > max_px: max_px = p
+            raw_ticks.append((sec, t, p, sh, amt, bs, bseq, sseq))
+
             if bseq > 0:
-                uniq_b.add(bseq)
+                bseq_tot_amt[bseq] += amt
+                bseq_tot_sh[bseq] += sh
             if sseq > 0:
-                uniq_s.add(sseq)
+                sseq_tot_amt[sseq] += amt
+                sseq_tot_sh[sseq] += sh
+            if bseq > 0 and sseq > 0 and amt >= 500_000:
+                pf = pair_fills[(bseq, sseq)]
+                pf[0] += amt
+                pf[1] += sh
+                if not pf[2]:
+                    pf[2] = t
+                pf[3] = p
+
             if bs == "B":
                 act_b_amt += amt
                 if bseq > 0:
@@ -328,6 +375,224 @@ def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
     if tick_cnt == 0:
         return None
 
+    # Resolve true parent order size for every seq (max of placed order amt vs total filled amt)
+    def parent_buy_amt(seq: int) -> float:
+        oa = orders_by_seq[seq][6] if seq in orders_by_seq else 0.0
+        fa = bseq_tot_amt.get(seq, 0.0)
+        return oa if oa > fa else fa
+
+    def parent_sell_amt(seq: int) -> float:
+        oa = orders_by_seq[seq][6] if seq in orders_by_seq else 0.0
+        fa = sseq_tot_amt.get(seq, 0.0)
+        return oa if oa > fa else fa
+
+    # Detect suspected block crosses / self-trades (both orders placed within <=2s, paired fill >=300w & >=60% of smaller parent)
+    cross_list = []
+    cross_pairs = set()
+    cross_amt_tot = 0.0
+    for (bseq, sseq), (p_amt, p_sh, pt, pp) in pair_fills.items():
+        if p_amt < 3_000_000:
+            continue
+        bo = orders_by_seq.get(bseq)
+        so = orders_by_seq.get(sseq)
+        if bo is not None and so is not None:
+            dt = abs(bo[2] - so[2])
+            if dt <= 2:
+                min_parent = min(max(bo[6], bseq_tot_amt[bseq]), max(so[6], sseq_tot_amt[sseq]))
+                ratio = p_amt / max(1.0, min_parent)
+                if ratio >= 0.60 or p_amt >= 5_000_000:
+                    cross_pairs.add((bseq, sseq))
+                    cross_amt_tot += p_amt
+                    cross_list.append({
+                        "time": pt, "price": round(pp, dec), "hands": p_sh // 100,
+                        "amt_wan": round(p_amt / 1e4, 1), "dt_sec": dt,
+                        "fill_ratio_pct": round(ratio * 100, 1),
+                        "buy_seq": bseq, "sell_seq": sseq,
+                    })
+    cross_list.sort(key=lambda x: -x["amt_wan"])
+
+    # Pass 2: Full-scope (Active + Passive) tiered execution flow, VWAP by cohort, and 7-band price profile
+    # Tiers: 500w+, 100w+, 20_100w, lt_20w
+    fs_b = {"500w": 0.0, "100w": 0.0, "20_100w": 0.0, "lt20w": 0.0}
+    fs_s = {"500w": 0.0, "100w": 0.0, "20_100w": 0.0, "lt20w": 0.0}
+    fs_b_nocross = {"500w": 0.0, "100w": 0.0}
+    fs_s_nocross = {"500w": 0.0, "100w": 0.0}
+    pas_b = {"500w": 0.0, "100w": 0.0}
+    pas_s = {"500w": 0.0, "100w": 0.0}
+    # Track largest filled passive walls: seq -> [first_t, p, sh, amt, fills]
+    pas_buy_walls = {}
+    pas_sell_walls = {}
+    # Cohort VWAP accumulators: [amt, sh]
+    vwap_big_b = [0.0, 0]
+    vwap_big_s = [0.0, 0]
+    vwap_ret_b = [0.0, 0]
+    vwap_ret_s = [0.0, 0]
+
+    # 7-band price profile
+    n_bands = 7
+    span_px = max_px - min_px
+    band_step = span_px / n_bands if span_px > 0 else 0.0
+    bands = [{"lo": min_px + i * band_step, "hi": min_px + (i + 1) * band_step,
+              "amt": 0.0, "big_b": 0.0, "big_s": 0.0, "ret_b": 0.0, "ret_s": 0.0}
+             for i in range(n_bands)]
+
+    # Split-order burst tracking (continuous trading aggressive mid-orders <100w each)
+    # Keep per-side list of (sec, p, amt, seq) for aggressive ticks whose parent < 100w
+    mid_agg_b = []
+    mid_agg_s = []
+
+    b_parent_cache = {}
+    s_parent_cache = {}
+
+    for sec, t, p, sh, amt, bs, bseq, sseq in raw_ticks:
+        if bseq not in b_parent_cache:
+            b_parent_cache[bseq] = parent_buy_amt(bseq) if bseq > 0 else amt
+        if sseq not in s_parent_cache:
+            s_parent_cache[sseq] = parent_sell_amt(sseq) if sseq > 0 else amt
+        ba = b_parent_cache[bseq]
+        sa = s_parent_cache[sseq]
+        is_cross = (bseq, sseq) in cross_pairs
+
+        # Band index
+        bi = 0 if band_step <= 0 else min(n_bands - 1, max(0, int((p - min_px) / band_step)))
+        bd = bands[bi]
+        bd["amt"] += amt
+
+        # Buyer full-scope classification
+        if ba >= 5_000_000:
+            fs_b["500w"] += amt
+            if not is_cross: fs_b_nocross["500w"] += amt
+        if ba >= 1_000_000:
+            fs_b["100w"] += amt
+            if not is_cross: fs_b_nocross["100w"] += amt
+            vwap_big_b[0] += amt; vwap_big_b[1] += sh
+            bd["big_b"] += amt
+            if bs == "S":  # Resting buy order passively absorbing active sell!
+                pas_b["100w"] += amt
+                if ba >= 5_000_000:
+                    pas_b["500w"] += amt
+                    rec = pas_buy_walls.get(bseq)
+                    if rec is None:
+                        pas_buy_walls[bseq] = [t, p, sh, amt, 1, ba]
+                    else:
+                        rec[2] += sh; rec[3] += amt; rec[4] += 1
+        elif ba >= 200_000:
+            fs_b["20_100w"] += amt
+        else:
+            fs_b["lt20w"] += amt
+            vwap_ret_b[0] += amt; vwap_ret_b[1] += sh
+            bd["ret_b"] += amt
+
+        # Seller full-scope classification
+        if sa >= 5_000_000:
+            fs_s["500w"] += amt
+            if not is_cross: fs_s_nocross["500w"] += amt
+        if sa >= 1_000_000:
+            fs_s["100w"] += amt
+            if not is_cross: fs_s_nocross["100w"] += amt
+            vwap_big_s[0] += amt; vwap_big_s[1] += sh
+            bd["big_s"] += amt
+            if bs == "B":  # Resting sell order passively absorbing active buy!
+                pas_s["100w"] += amt
+                if sa >= 5_000_000:
+                    pas_s["500w"] += amt
+                    rec = pas_sell_walls.get(sseq)
+                    if rec is None:
+                        pas_sell_walls[sseq] = [t, p, sh, amt, 1, sa]
+                    else:
+                        rec[2] += sh; rec[3] += amt; rec[4] += 1
+        elif sa >= 200_000:
+            fs_s["20_100w"] += amt
+        else:
+            fs_s["lt20w"] += amt
+            vwap_ret_s[0] += amt; vwap_ret_s[1] += sh
+            bd["ret_s"] += amt
+
+        # Collect mid-sized aggressive orders for split-burst detection (continuous 09:30~14:57)
+        if 34200 <= sec < 53820:
+            if bs == "B" and 150_000 <= ba < 1_000_000 and bseq > 0:
+                mid_agg_b.append((sec, t, p, amt, bseq))
+            elif bs == "S" and 150_000 <= sa < 1_000_000 and sseq > 0:
+                mid_agg_s.append((sec, t, p, amt, sseq))
+
+    # Cluster hidden split-order bursts (3-second window, >=4 distinct mid-orders <100w, total >=250w)
+    def find_split_bursts(ev_list, side_lbl: str):
+        # First collapse per-seq into (first_sec, first_t, p_from, p_to, tot_amt, seq)
+        by_seq = {}
+        for sec, t, p, amt, seq in ev_list:
+            rec = by_seq.get(seq)
+            if rec is None:
+                by_seq[seq] = [sec, t, p, p, amt, seq]
+            else:
+                if p < rec[2]: rec[2] = p
+                if p > rec[3]: rec[3] = p
+                rec[4] += amt
+        ords = sorted(by_seq.values(), key=lambda x: x[0])
+        bursts = []
+        i = 0
+        n = len(ords)
+        while i < n:
+            j = i
+            t0 = ords[i][0]
+            while j < n and ords[j][0] - t0 <= 3:
+                j += 1
+            cnt = j - i
+            if cnt >= 4:
+                sub = ords[i:j]
+                tot_a = sum(x[4] for x in sub)
+                if tot_a >= 2_500_000:
+                    p_lo = min(x[2] for x in sub)
+                    p_hi = max(x[3] for x in sub)
+                    bursts.append({
+                        "time": sub[0][1], "side": side_lbl,
+                        "orders": cnt, "amt_wan": round(tot_a / 1e4, 1),
+                        "avg_order_wan": round((tot_a / cnt) / 1e4, 1),
+                        "price_range": f"{p_lo:.{dec}f}~{p_hi:.{dec}f}",
+                    })
+                    i = j
+                    continue
+            i += 1
+        return bursts
+
+    bursts_b = find_split_bursts(mid_agg_b, "B")
+    bursts_s = find_split_bursts(mid_agg_s, "S")
+    burst_b_yi = sum(x["amt_wan"] for x in bursts_b) / 1e4
+    burst_s_yi = sum(x["amt_wan"] for x in bursts_s) / 1e4
+    top_bursts = sorted(bursts_b + bursts_s, key=lambda x: -x["amt_wan"])[:8]
+
+    # Top passive filled walls (>=500w parent order, >=200w actually filled passively)
+    top_pas_walls = []
+    for bseq, (t, p, sh, amt, fills, parent_a) in pas_buy_walls.items():
+        if amt >= 2_000_000:
+            top_pas_walls.append({
+                "time": t, "side": "B", "price": round(p, dec),
+                "filled_hands": sh // 100, "filled_wan": round(amt / 1e4, 1),
+                "parent_wan": round(parent_a / 1e4, 1), "fills": fills, "seq": bseq,
+            })
+    for sseq, (t, p, sh, amt, fills, parent_a) in pas_sell_walls.items():
+        if amt >= 2_000_000:
+            top_pas_walls.append({
+                "time": t, "side": "S", "price": round(p, dec),
+                "filled_hands": sh // 100, "filled_wan": round(amt / 1e4, 1),
+                "parent_wan": round(parent_a / 1e4, 1), "fills": fills, "seq": sseq,
+            })
+    top_pas_walls.sort(key=lambda x: -x["filled_wan"])
+    top_pas_walls = sorted(top_pas_walls[:8], key=lambda x: x["time"])
+
+    # Price profile formatting
+    tot_reg = act_b_amt + act_s_amt + act_n_amt
+    profile_out = []
+    for bd in bands:
+        if bd["amt"] <= 0:
+            continue
+        profile_out.append({
+            "price_band": f"{bd['lo']:.{dec}f}~{bd['hi']:.{dec}f}",
+            "turnover_yi": round(bd["amt"] / 1e8, 2),
+            "share_pct": round(bd["amt"] * 100.0 / max(1.0, tot_reg), 1),
+            "big100_net_yi": round((bd["big_b"] - bd["big_s"]) / 1e8, 2),
+            "retail_net_yi": round((bd["ret_b"] - bd["ret_s"]) / 1e8, 2),
+        })
+
     b_100w = sum(v[4] for v in agg_buy.values() if v[4] >= 1_000_000)
     s_100w = sum(v[4] for v in agg_sell.values() if v[4] >= 1_000_000)
     b_500w = sum(v[4] for v in agg_buy.values() if v[4] >= 5_000_000)
@@ -349,11 +614,18 @@ def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
     sweeps.sort(key=lambda x: -x["amt_wan"])
     top_sweeps = sorted(sweeps[:top_n], key=lambda x: x["time"])
 
-    nb = max(1, len(uniq_b))
-    ns = max(1, len(uniq_s))
-    tot_reg = act_b_amt + act_s_amt + act_n_amt
+    nb = max(1, len(bseq_tot_amt))
+    ns = max(1, len(sseq_tot_amt))
     avg_b_wan = (tot_reg / nb) / 1e4
     avg_s_wan = (tot_reg / ns) / 1e4
+
+    # Build lightweight sec->price lookup from ticks (fallback if _book missing)
+    tick_sec_px = []
+    last_sec = -1
+    for sec, _, p, _, _, _, _, _ in raw_ticks:
+        if sec != last_sec:
+            tick_sec_px.append((sec, p))
+            last_sec = sec
 
     return {
         "ticks_file": k_path,
@@ -365,8 +637,8 @@ def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
         "active_sell_yi": round(act_s_amt / 1e8, 2),
         "neutral_auction_yi": round(act_n_amt / 1e8, 2),
         "active_net_yi": round((act_b_amt - act_s_amt) / 1e8, 2),
-        "unique_buy_orders": len(uniq_b),
-        "unique_sell_orders": len(uniq_s),
+        "unique_buy_orders": len(bseq_tot_amt),
+        "unique_sell_orders": len(sseq_tot_amt),
         "avg_buy_order_wan": round(avg_b_wan, 2),
         "avg_sell_order_wan": round(avg_s_wan, 2),
         "sell_to_buy_size_ratio": round(avg_s_wan / max(0.0001, avg_b_wan), 2),
@@ -377,6 +649,47 @@ def load_companion_ticks(order_path: str, dec: int, top_n: int = 12):
         "reconstructed_500w_sell_yi": round(s_500w / 1e8, 2),
         "reconstructed_500w_net_yi": round((b_500w - s_500w) / 1e8, 2),
         "top_reconstructed_sweeps": top_sweeps,
+        # New V2 deep institutional dimensions
+        "full_scope_flow": {
+            "ge_500w_buy_yi": round(fs_b["500w"] / 1e8, 2),
+            "ge_500w_sell_yi": round(fs_s["500w"] / 1e8, 2),
+            "ge_500w_net_yi": round((fs_b["500w"] - fs_s["500w"]) / 1e8, 2),
+            "ge_500w_net_ex_cross_yi": round((fs_b_nocross["500w"] - fs_s_nocross["500w"]) / 1e8, 2),
+            "ge_100w_buy_yi": round(fs_b["100w"] / 1e8, 2),
+            "ge_100w_sell_yi": round(fs_s["100w"] / 1e8, 2),
+            "ge_100w_net_yi": round((fs_b["100w"] - fs_s["100w"]) / 1e8, 2),
+            "ge_100w_net_ex_cross_yi": round((fs_b_nocross["100w"] - fs_s_nocross["100w"]) / 1e8, 2),
+            "mid_20_100w_net_yi": round((fs_b["20_100w"] - fs_s["20_100w"]) / 1e8, 2),
+            "retail_lt_20w_net_yi": round((fs_b["lt20w"] - fs_s["lt20w"]) / 1e8, 2),
+            "passive_100w_buy_yi": round(pas_b["100w"] / 1e8, 2),
+            "passive_100w_sell_yi": round(pas_s["100w"] / 1e8, 2),
+            "passive_100w_net_yi": round((pas_b["100w"] - pas_s["100w"]) / 1e8, 2),
+            "passive_500w_buy_yi": round(pas_b["500w"] / 1e8, 2),
+            "passive_500w_sell_yi": round(pas_s["500w"] / 1e8, 2),
+            "passive_500w_net_yi": round((pas_b["500w"] - pas_s["500w"]) / 1e8, 2),
+            "big100_buy_vwap": round(vwap_big_b[0] / vwap_big_b[1], dec) if vwap_big_b[1] > 0 else 0.0,
+            "big100_sell_vwap": round(vwap_big_s[0] / vwap_big_s[1], dec) if vwap_big_s[1] > 0 else 0.0,
+            "big100_buy_shares": vwap_big_b[1],
+            "big100_buy_amt_raw": vwap_big_b[0],
+            "retail_buy_vwap": round(vwap_ret_b[0] / vwap_ret_b[1], dec) if vwap_ret_b[1] > 0 else 0.0,
+            "retail_sell_vwap": round(vwap_ret_s[0] / vwap_ret_s[1], dec) if vwap_ret_s[1] > 0 else 0.0,
+            "top_passive_walls": top_pas_walls,
+        },
+        "suspected_crosses": {
+            "count": len(cross_list),
+            "total_yi": round(cross_amt_tot / 1e8, 2),
+            "top": cross_list[:6],
+        },
+        "price_profile": profile_out,
+        "split_order_bursts": {
+            "buy_bursts": len(bursts_b),
+            "buy_yi": round(burst_b_yi, 2),
+            "sell_bursts": len(bursts_s),
+            "sell_yi": round(burst_s_yi, 2),
+            "net_yi": round(burst_b_yi - burst_s_yi, 2),
+            "top": top_bursts,
+        },
+        "_tick_sec_px": tick_sec_px,
     }
 
 
@@ -411,6 +724,13 @@ def load_companion_book(order_path: str, dec: int):
     max_head_bid = None  # (sh, t, px, b1_v, b1_ord, top5)
     max_head_ask = None  # (sh, t, px, a1_v, a1_ord, top5)
     last_snap = None
+    # Microstructure OBI-5 / OBI-10 & Level-1 OFI (Cont-Kukanov-Stoikov)
+    seg_obi5 = {"am": [0.0, 0], "pm": [0.0, 0], "tail": [0.0, 0]}
+    seg_obi10 = {"am": [0.0, 0], "pm": [0.0, 0], "tail": [0.0, 0]}
+    seg_ofi = {"am": 0.0, "pm": 0.0, "tail": 0.0}  # in hands
+    prev_b1 = None  # (p, v, seg)
+    prev_a1 = None
+    book_sec_px = []
 
     with gzip.open(b_path, "rt", encoding="utf-8") as f:
         rd = csv.reader(f)
@@ -439,6 +759,32 @@ def load_companion_book(order_path: str, dec: int):
                 first_t = t
             last_t = t
             frames += 1
+
+            if px > 0 and t <= "15:00:05":
+                book_sec_px.append((to_sec(t), px))
+
+            if t >= "09:30:00" and t < "14:57:00":
+                seg = "am" if t <= "11:30:05" else ("tail" if t >= "14:30:00" else "pm")
+                # 5-level and 10-level depth (cols 12..31 are b1_p,b1_v..b10_p,b10_v; 32..51 are a1_p,a1_v..a10_p,a10_v)
+                b5_v = sum(int(r[13 + 2 * i]) for i in range(5))
+                a5_v = sum(int(r[33 + 2 * i]) for i in range(5))
+                b10_v = b5_v + sum(int(r[13 + 2 * i]) for i in range(5, 10))
+                a10_v = a5_v + sum(int(r[33 + 2 * i]) for i in range(5, 10))
+                if b5_v + a5_v > 0:
+                    seg_obi5[seg][0] += (b5_v - a5_v) / (b5_v + a5_v)
+                    seg_obi5[seg][1] += 1
+                if b10_v + a10_v > 0:
+                    seg_obi10[seg][0] += (b10_v - a10_v) / (b10_v + a10_v)
+                    seg_obi10[seg][1] += 1
+                # Level-1 OFI (skip across lunch break)
+                if prev_b1 is not None and not (prev_b1[2] == "am" and seg != "am"):
+                    pb_p, pb_v, _ = prev_b1
+                    pa_p, pa_v, _ = prev_a1
+                    e_b = b1_v if b1_p > pb_p else ((b1_v - pb_v) if b1_p == pb_p else -pb_v)
+                    e_a = -pa_v if a1_p > pa_p else ((a1_v - pa_v) if a1_p == pa_p else a1_v)
+                    seg_ofi[seg] += (e_b - e_a) / 100.0
+                prev_b1 = (b1_p, b1_v, seg)
+                prev_a1 = (a1_p, a1_v, seg)
 
             if t >= "09:30:00" and t <= "15:00:05":
                 # Limit-up sealed: Bid1 has volume and Ask1..Ask10 are empty (a1_v == 0)
@@ -521,10 +867,27 @@ def load_companion_book(order_path: str, dec: int):
     if frames == 0:
         return None
 
+    def avg_obi(d, k):
+        return round(d[k][0] / d[k][1], 3) if d[k][1] > 0 else 0.0
+
+    pm_ofi_all = seg_ofi["pm"] + seg_ofi["tail"]
     res = {
         "book_file": b_path,
         "frames": frames,
         "time_range": f"{first_t} ~ {last_t}",
+        "microstructure": {
+            "obi5_am": avg_obi(seg_obi5, "am"),
+            "obi5_pm": avg_obi(seg_obi5, "pm"),
+            "obi5_tail": avg_obi(seg_obi5, "tail"),
+            "obi10_am": avg_obi(seg_obi10, "am"),
+            "obi10_pm": avg_obi(seg_obi10, "pm"),
+            "obi10_tail": avg_obi(seg_obi10, "tail"),
+            "ofi_am_wan_hands": round(seg_ofi["am"] / 1e4, 2),
+            "ofi_pm_wan_hands": round(pm_ofi_all / 1e4, 2),
+            "ofi_tail_wan_hands": round(seg_ofi["tail"] / 1e4, 2),
+            "ofi_total_wan_hands": round((seg_ofi["am"] + pm_ofi_all) / 1e4, 2),
+        },
+        "_book_sec_px": book_sec_px,
         "limit_up_seal": {
             "sealed": up_seals > 0,
             "seal_frames_3s": up_seals,
@@ -695,6 +1058,108 @@ def detect_periodic_algos(rows, cancels_by_seq, dec: int, n_trials: int = 100):
             "actual_ge9_raw": actual_ge9,
             "random_ge9_mean": round(sum(ge9_counts) / max(1, len(ge9_counts)), 3),
             "random_ge9_max": ge9_sorted[-1],
+        },
+    }
+
+
+def analyze_spoof_walls_and_chase(rows, orders_by_seq, cancels_by_seq, sec_px_list):
+    """
+    1. Spoof-wall post-cancel 30s price impact: for cancelled >=500w orders (>=60% cancelled)
+       during continuous trading 09:30~14:55, check price 30s after cancel.
+    2. Requote/chase detector: same (side, exact_shares >=1000) cancelled & replaced at a new price within <=2s.
+    """
+    # Price lookup via bisect on sec_px_list
+    secs = [x[0] for x in sec_px_list] if sec_px_list else []
+    pxs = [x[1] for x in sec_px_list] if sec_px_list else []
+
+    def price_at(target_sec: int) -> float:
+        if not secs:
+            return 0.0
+        idx = bisect.bisect_right(secs, target_sec) - 1
+        if idx < 0:
+            idx = 0
+        return pxs[idx]
+
+    spoof_b = []  # (c_amt, pct_chg_30s)
+    spoof_s = []
+    if secs:
+        for seq, (c_idx, ct, csec, csh, camt) in cancels_by_seq.items():
+            if csec < 34200 or csec > 53700:  # 09:30:00 .. 14:55:00
+                continue
+            if 41340 < csec < 46800:  # skip pre-lunch edge
+                continue
+            o = orders_by_seq.get(seq)
+            if o is None:
+                continue
+            _, _, osec, op, osh, oside, oamt = o
+            if oamt < 5_000_000 or osh <= 0:
+                continue
+            if csh / osh < 0.60:
+                continue
+            p0 = price_at(csec)
+            p1 = price_at(csec + 30)
+            if p0 > 0 and p1 > 0:
+                chg_bp = (p1 / p0 - 1.0) * 10000.0
+                if oside == "B":
+                    spoof_b.append((camt, chg_bp))
+                else:
+                    spoof_s.append((camt, chg_bp))
+
+    def summarize_spoof(lst, expected_dir: str):
+        if not lst:
+            return {"count": 0, "cancel_yi": 0.0, "reversal_pct": 0.0, "avg_30s_bp": 0.0}
+        n = len(lst)
+        tot_yi = sum(x[0] for x in lst) / 1e8
+        avg_bp = sum(x[1] for x in lst) / n
+        if expected_dir == "down":
+            rev = sum(1 for _, bp in lst if bp < -1.0)
+        else:
+            rev = sum(1 for _, bp in lst if bp > 1.0)
+        return {
+            "count": n,
+            "cancel_yi": round(tot_yi, 2),
+            "reversal_pct": round(rev * 100.0 / n, 1),
+            "avg_30s_bp": round(avg_bp, 1),
+        }
+
+    # Requote / chase detector (<=2s same side & exact shares >=1000 repriced)
+    # Build recent cancel map: (side, sh) -> list of (csec, orig_price)
+    recent_cancels = defaultdict(list)
+    chase_b_cnt = chase_s_cnt = 0
+    chase_b_amt = chase_s_amt = 0.0
+    for t, p, sh, odd, flag, side, otype, ctag, seq, amt in rows:
+        sec = to_sec(t)
+        if sec < 34200 or sec >= 53820 or sh < 1000:
+            continue
+        if otype == "cancel":
+            o = orders_by_seq.get(seq)
+            if o is not None and o[4] == sh:  # full-size cancel
+                recent_cancels[(side, sh)].append((sec, o[3]))
+        elif otype == "limit":
+            lst = recent_cancels.get((side, sh))
+            if lst:
+                # Check last entry within 2s
+                while lst and sec - lst[0][0] > 2:
+                    lst.pop(0)
+                if lst:
+                    csec, old_p = lst[-1]
+                    if sec - csec <= 2 and old_p > 0 and p != old_p:
+                        if side == "B" and p > old_p:
+                            chase_b_cnt += 1; chase_b_amt += amt; lst.pop()
+                        elif side == "S" and p < old_p:
+                            chase_s_cnt += 1; chase_s_amt += amt; lst.pop()
+
+    return {
+        "spoof_walls_ge500w": {
+            "cancelled_bid_walls": summarize_spoof(spoof_b, "down"),
+            "cancelled_ask_walls": summarize_spoof(spoof_s, "up"),
+        },
+        "requote_chase_le2s": {
+            "buy_chase_cnt": chase_b_cnt,
+            "buy_chase_yi": round(chase_b_amt / 1e8, 2),
+            "sell_chase_cnt": chase_s_cnt,
+            "sell_chase_yi": round(chase_s_amt / 1e8, 2),
+            "net_chase_yi": round((chase_b_amt - chase_s_amt) / 1e8, 2),
         },
     }
 
@@ -985,8 +1450,17 @@ def analyze_file(path: str, top_big: int = 25, perm_trials: int = 100) -> dict:
         })
 
     algo_report = detect_periodic_algos(rows, cancels_by_seq, dec, n_trials=perm_trials)
-    real_ticks = load_companion_ticks(path, dec, top_n=min(15, top_big))
+    real_ticks = load_companion_ticks(path, dec, orders_by_seq=orders_by_seq, top_n=min(15, top_big))
     book_queue = load_companion_book(path, dec)
+
+    sec_px_list = []
+    if book_queue and "_book_sec_px" in book_queue:
+        sec_px_list = book_queue.pop("_book_sec_px")
+    if real_ticks and "_tick_sec_px" in real_ticks:
+        t_spx = real_ticks.pop("_tick_sec_px")
+        if not sec_px_list:
+            sec_px_list = t_spx
+    deep_micro = analyze_spoof_walls_and_chase(rows, orders_by_seq, cancels_by_seq, sec_px_list)
 
     tot_can_cnt = max(1, sum(lat_cnt.values()))
     eff_b_tot = (tot["buy_amt"] - tot["bc_amt"]) / 1e8
@@ -1013,6 +1487,7 @@ def analyze_file(path: str, top_big: int = 25, perm_trials: int = 100) -> dict:
         "real_trades": real_trades,
         "real_ticks": real_ticks,
         "book_queue": book_queue,
+        "deep_micro": deep_micro,
         "totals": {
             "buy_yi": round(tot["buy_amt"] / 1e8, 2),
             "bc_yi": round(tot["bc_amt"] / 1e8, 2),
@@ -1071,8 +1546,35 @@ def print_markdown(r: dict):
             f"- 🎯 **真·单笔逐笔成交(细/还原)**: `{rk['ticks_file']}` (**{rk['tick_count']:,}** 笔撮合 | 买方委托 `{rk['unique_buy_orders']:,}` 单[均 `{rk['avg_buy_order_wan']}`万] vs 卖方委托 `{rk['unique_sell_orders']:,}` 单[均 `{rk['avg_sell_order_wan']}`万] -> **卖/买单均比 `{rk['sell_to_buy_size_ratio']}x`**)"
         )
         print(
-            f"  - **按委托号逐笔还原主动大单**: `>=100万` 主动买 **{rk['reconstructed_100w_buy_yi']}亿** vs 主动卖 **{rk['reconstructed_100w_sell_yi']}亿** (净差 **{rk['reconstructed_100w_net_yi']:+.2f}亿**) | `>=500万` 主力扫买 **{rk['reconstructed_500w_buy_yi']}亿** vs 核砸 **{rk['reconstructed_500w_sell_yi']}亿** (净差 **{rk['reconstructed_500w_net_yi']:+.2f}亿**)"
+            f"  - **纯主动大单还原**: `>=100万` 主动买 **{rk['reconstructed_100w_buy_yi']}亿** vs 主动卖 **{rk['reconstructed_100w_sell_yi']}亿** (净差 **{rk['reconstructed_100w_net_yi']:+.2f}亿**) | `>=500万` 扫买 **{rk['reconstructed_500w_buy_yi']}亿** vs 核砸 **{rk['reconstructed_500w_sell_yi']}亿** (净差 **{rk['reconstructed_500w_net_yi']:+.2f}亿**)"
         )
+        fsf = rk.get("full_scope_flow")
+        if fsf:
+            print(
+                f"  - 💎 **全口径联表成交(主动+被动母单还原)**: `>=100万` 实买 **{fsf['ge_100w_buy_yi']}亿** vs 实卖 **{fsf['ge_100w_sell_yi']}亿** -> **全口径净买 {fsf['ge_100w_net_yi']:+.2f}亿** (剔除疑似对倒 **{fsf['ge_100w_net_ex_cross_yi']:+.2f}亿**) | `>=500万` 全口径净买 **{fsf['ge_500w_net_yi']:+.2f}亿** (剔对倒 **{fsf['ge_500w_net_ex_cross_yi']:+.2f}亿**)"
+            )
+            print(
+                f"  - 🛡️ **纯被动大单托接/派发**: `>=100万` 被动买 **{fsf['passive_100w_buy_yi']}亿** vs 被动卖 **{fsf['passive_100w_sell_yi']}亿** (净 **{fsf['passive_100w_net_yi']:+.2f}亿**) | `>=500万` 被动净 **{fsf['passive_500w_net_yi']:+.2f}亿** | 散户`<20万`全口径净买 **{fsf['retail_lt_20w_net_yi']:+.2f}亿**"
+            )
+            print(
+                f"  - 💰 **分群体真实成交均价**: `>=100万`大单买均 **{fp(fsf['big100_buy_vwap'])}** / 卖均 **{fp(fsf['big100_sell_vwap'])}** | 散户`<20万`买均 **{fp(fsf['retail_buy_vwap'])}** / 卖均 **{fp(fsf['retail_sell_vwap'])}**"
+            )
+        sc = rk.get("suspected_crosses")
+        if sc and sc["count"] > 0:
+            print(f"  - 🔁 **疑似对倒/过桥单 (`<=2s`配对>=300万)**: 共 `{sc['count']}` 笔 / 合计 **{sc['total_yi']}亿**")
+        sb = rk.get("split_order_bursts")
+        if sb and (sb["buy_bursts"] > 0 or sb["sell_bursts"] > 0):
+            print(
+                f"  - 🧩 **隐形拆单脉冲簇 (3s内>=4笔15~100万连扫)**: 拆单买 `{sb['buy_bursts']}`次(**{sb['buy_yi']}亿**) vs 拆单卖 `{sb['sell_bursts']}`次(**{sb['sell_yi']}亿**) -> **净差 {sb['net_yi']:+.2f}亿**"
+            )
+
+    dm = r.get("deep_micro")
+    if dm:
+        rc = dm.get("requote_chase_le2s")
+        if rc and (rc["buy_chase_cnt"] > 0 or rc["sell_chase_cnt"] > 0):
+            print(
+                f"- 🏃 **撤单改价追单 (`<=2s`同手数改价)**: 追买 `{rc['buy_chase_cnt']}`次({rc['buy_chase_yi']}亿) vs 砸卖 `{rc['sell_chase_cnt']}`次({rc['sell_chase_yi']}亿) -> 净追 **{rc['net_chase_yi']:+.2f}亿**"
+            )
 
     print(f"- 全天挂撤: 委买 {t['buy_yi']}亿 (撤 {t['bc_yi']}亿 / {t['buy_cancel_pct']}%) -> **净有效买 {t['eff_buy_yi']}亿** | 委卖 {t['sell_yi']}亿 (撤 {t['sc_yi']}亿 / {t['sell_cancel_pct']}%) -> **净有效卖 {t['eff_sell_yi']}亿** | **挂单净差 {t['net_eff_yi']:+.2f}亿**")
     print(f"- 撤单指纹: <=2s极速撤单占撤单 `{q['fast_cancel_le_2s_pct']}%` | <=5s快撤 `{q['fast_cancel_le_5s_pct']}%` ({q['fast_cancel_le_5s_yi']}亿) | >60s慢撤 `{q['slow_cancel_gt_60s_pct']}%` | 零股卖单 `{q['odd_lot_sell_orders']}` 笔\n")
@@ -1110,8 +1612,21 @@ def print_markdown(r: dict):
                 f"  - 收盘盘口 (`{cs['time']}`): 总委买 `{cs['tot_bid_hands']}`手(@{fp(cs['avg_bid_px'])}) vs 总委卖 `{cs['tot_ask_hands']}`手(@{fp(cs['avg_ask_px'])}){can_note}"
             )
             print(
-                f"    - 收盘买一 {fp(cs['b1_px'])} (`{cs['b1_hands']}`手/`{cs['b1_orders']}`笔, 排头前8单 `{cs['b1_top8_hands']}`手) | 卖一 {fp(cs['a1_px'])} (`{cs['a1_hands']}`手/`{cs['a1_orders']}`笔, 排头前8单 `{cs['a1_top8_hands']}`手)\n"
+                f"    - 收盘买一 {fp(cs['b1_px'])} (`{cs['b1_hands']}`手/`{cs['b1_orders']}`笔, 排头前8单 `{cs['b1_top8_hands']}`手) | 卖一 {fp(cs['a1_px'])} (`{cs['a1_hands']}`手/`{cs['a1_orders']}`笔, 排头前8单 `{cs['a1_top8_hands']}`手)"
             )
+        ms = bq.get("microstructure")
+        if ms:
+            print(
+                f"  - 📊 **十档微结构失衡**: 5档OBI 早 `{ms['obi5_am']:+.3f}` / 午 `{ms['obi5_pm']:+.3f}` / 尾盘 `{ms['obi5_tail']:+.3f}` | 10档OBI 早 `{ms['obi10_am']:+.3f}` / 午 `{ms['obi10_pm']:+.3f}` | 买一/卖一累计OFI 早 `{ms['ofi_am_wan_hands']:+.2f}`万手 / 午 `{ms['ofi_pm_wan_hands']:+.2f}`万手 (全天 `{ms['ofi_total_wan_hands']:+.2f}`万手)"
+            )
+        if dm and dm.get("spoof_walls_ge500w"):
+            sw = dm["spoof_walls_ge500w"]
+            cb, ca = sw["cancelled_bid_walls"], sw["cancelled_ask_walls"]
+            print(
+                f"  - 🎭 **假墙撤单后 30s 价格反转 (`>=500万`大撤单)**: 假托买墙撤 `{cb['count']}`笔({cb['cancel_yi']}亿) -> 30s后下跌占比 `{cb['reversal_pct']}%` (均 `{cb['avg_30s_bp']:+.1f}bp`) | 假压卖墙撤 `{ca['count']}`笔({ca['cancel_yi']}亿) -> 30s后上涨占比 `{ca['reversal_pct']}%` (均 `{ca['avg_30s_bp']:+.1f}bp`)\n"
+            )
+        else:
+            print("")
 
     alg = q["periodic_twap_algos"]
     nm = alg["null_model_10s_shuffle"]
@@ -1133,8 +1648,33 @@ def print_markdown(r: dict):
     for b in r["buckets"]:
         print(f"  - {b['period']:18s} | 净有效买:{b['eff_buy_yi']:6.2f}亿(撤{b['buy_cancel_pct']:4.1f}%) | 净有效卖:{b['eff_sell_yi']:6.2f}亿(撤{b['sell_cancel_pct']:4.1f}%) | 净差:{b['net_eff_yi']:+6.2f}亿")
 
+    if rk and rk.get("price_profile"):
+        print("\n## 4. 分价位筹码峰与主力/散户成本分布 (全口径联表)")
+        for b in rk["price_profile"]:
+            bar = "█" * max(1, int(b["share_pct"] / 3))
+            print(
+                f"  - {b['price_band']:15s} | 成交 {b['turnover_yi']:5.2f}亿 ({b['share_pct']:4.1f}%) {bar:10s} | >=100万净买 {b['big100_net_yi']:+6.2f}亿 | 散户净买 {b['retail_net_yi']:+6.2f}亿"
+            )
+
+    if rk and rk.get("full_scope_flow", {}).get("top_passive_walls"):
+        pw = rk["full_scope_flow"]["top_passive_walls"]
+        print(f"\n## 5. 被动巨单承接/派发实成追踪 (>=500万挂单被动实成>=200万, Top {len(pw)})")
+        for w in pw:
+            lbl = "被动托买(B)" if w["side"] == "B" else "被动压卖(S)"
+            print(
+                f"  - {w['time']} {lbl} @ {w['price']:.{dec}f} | 实成 **{w['filled_hands']:5d}手 ({w['filled_wan']:6.1f}万)** / 原单 {w['parent_wan']:.0f}万 | 被吃 `{w['fills']}` 笔 [Seq={w['seq']}]"
+            )
+
+    if rk and rk.get("suspected_crosses", {}).get("top"):
+        cr = rk["suspected_crosses"]["top"]
+        print(f"\n## 6. 疑似盘口对倒/约定过桥单 (<=2s配对, Top {len(cr)})")
+        for x in cr:
+            print(
+                f"  - {x['time']} @ {x['price']:.{dec}f} | **{x['hands']:5d}手 ({x['amt_wan']:6.1f}万)** | 间隔 `{x['dt_sec']}s` 占比 `{x['fill_ratio_pct']}%` [B={x['buy_seq']} / S={x['sell_seq']}]"
+            )
+
     if rk and rk["top_reconstructed_sweeps"]:
-        print(f"\n## 4. 逐笔还原主力主动扫货/核砸大单 (按委托号归并 Top {len(rk['top_reconstructed_sweeps'])})")
+        print(f"\n## 7. 逐笔还原主力主动扫货/核砸大单 (按委托号归并 Top {len(rk['top_reconstructed_sweeps'])})")
         for sw in rk["top_reconstructed_sweeps"]:
             act_lbl = "主动扫买(B)" if sw["side"] == "B" else "主动核砸(S)"
             print(
@@ -1142,11 +1682,107 @@ def print_markdown(r: dict):
             )
 
     if r["top_super_orders"]:
-        sec_no = 5 if (rk and rk["top_reconstructed_sweeps"]) else 4
+        sec_no = 8 if rk else 4
         print(f"\n## {sec_no}. 委托簿挂单巨单追踪 (>=800万, 按时间排序 Top {len(r['top_super_orders'])})")
         for ev in r["top_super_orders"]:
             cstr = f" -> {ev['cancel']}" if ev["cancel"] else " (未撤/实单)"
             print(f"  - {ev['time']} {ev['flag']:2s} @ {ev['price']:.{dec}f} | {ev['hands']:6d}手 ({ev['amt_wan']:7.1f}万){cstr} [Seq={ev['seq']}]")
+
+
+def analyze_multi_days(paths, top_big: int = 15, perm_trials: int = 0) -> dict:
+    """Run analyze_file across multiple chronological days and aggregate a continuous institutional ledger."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(paths)))) as ex:
+        day_results = list(ex.map(lambda p: analyze_file(p, top_big=top_big, perm_trials=perm_trials), paths))
+    day_results = [r for r in day_results if r.get("ok")]
+    if not day_results:
+        return {"ok": False, "error": "no valid archive days"}
+
+    stock_s = day_results[-1]["stock"]
+    dec = day_results[-1]["decimals"]
+    cum_turnover = cum_act_100 = cum_fs_100 = cum_fs_100_ex = cum_fs_500 = cum_pas_100 = cum_ret = cum_burst = 0.0
+    cum_big_amt_raw = 0.0
+    cum_big_sh = 0
+    rows_out = []
+
+    for r in day_results:
+        o = r["ohlc"]
+        rt = r.get("real_trades") or {}
+        rk = r.get("real_ticks") or {}
+        fsf = rk.get("full_scope_flow") or {}
+        sb = rk.get("split_order_bursts") or {}
+        pre = o.get("pre_close_est") or rt.get("pre_close") or 0.0
+        cl = rt.get("close") or o.get("close") or 0.0
+        pct = (cl / pre - 1.0) * 100.0 if pre > 0 else 0.0
+        vwap = rt.get("vwap") or o.get("vwap") or 0.0
+        amt = rt.get("turnover_yi") or o.get("turnover_yi") or 0.0
+        act100 = rk.get("reconstructed_100w_net_yi", 0.0)
+        fs100 = fsf.get("ge_100w_net_yi", 0.0)
+        fs100_ex = fsf.get("ge_100w_net_ex_cross_yi", 0.0)
+        fs500 = fsf.get("ge_500w_net_yi", 0.0)
+        pas100 = fsf.get("passive_100w_net_yi", 0.0)
+        ret_n = fsf.get("retail_lt_20w_net_yi", 0.0)
+        b_vwap = fsf.get("big100_buy_vwap", 0.0)
+        burst_n = sb.get("net_yi", 0.0)
+
+        cum_turnover += amt
+        cum_act_100 += act100
+        cum_fs_100 += fs100
+        cum_fs_100_ex += fs100_ex
+        cum_fs_500 += fs500
+        cum_pas_100 += pas100
+        cum_ret += ret_n
+        cum_burst += burst_n
+        cum_big_amt_raw += fsf.get("big100_buy_amt_raw", 0.0)
+        cum_big_sh += fsf.get("big100_buy_shares", 0)
+
+        rows_out.append({
+            "date": r["date"], "close": cl, "pct": round(pct, 2), "turnover_yi": round(amt, 2),
+            "vwap": vwap, "active_100w_net_yi": act100, "full_100w_net_yi": fs100,
+            "full_100w_ex_cross_yi": fs100_ex, "full_500w_net_yi": fs500,
+            "passive_100w_net_yi": pas100, "retail_lt20w_net_yi": ret_n,
+            "split_burst_net_yi": burst_n, "big100_buy_vwap": b_vwap,
+        })
+
+    cum_big_vwap = round(cum_big_amt_raw / cum_big_sh, dec) if cum_big_sh > 0 else 0.0
+    latest_close = rows_out[-1]["close"]
+    big_pnl_pct = round((latest_close / cum_big_vwap - 1.0) * 100.0, 2) if cum_big_vwap > 0 and latest_close > 0 else 0.0
+
+    return {
+        "ok": True,
+        "stock": stock_s,
+        "decimals": dec,
+        "days_count": len(rows_out),
+        "date_range": f"{rows_out[0]['date']} ~ {rows_out[-1]['date']}",
+        "days": rows_out,
+        "cumulative": {
+            "turnover_yi": round(cum_turnover, 2),
+            "active_100w_net_yi": round(cum_act_100, 2),
+            "full_100w_net_yi": round(cum_fs_100, 2),
+            "full_100w_ex_cross_yi": round(cum_fs_100_ex, 2),
+            "full_500w_net_yi": round(cum_fs_500, 2),
+            "passive_100w_net_yi": round(cum_pas_100, 2),
+            "retail_lt20w_net_yi": round(cum_ret, 2),
+            "split_burst_net_yi": round(cum_burst, 2),
+            "big100_cum_buy_vwap": cum_big_vwap,
+            "latest_close": latest_close,
+            "big100_unrealized_pnl_pct": big_pnl_pct,
+        },
+    }
+
+
+def print_multi_markdown(m: dict):
+    dec = m["decimals"]
+    c = m["cumulative"]
+    print(f"# L2 多日连续主力账本：{m['stock']} ({m['date_range']}, 共 {m['days_count']} 日)")
+    print(f"- **累计成交**: `{c['turnover_yi']}亿` | **N日大单(`>=100万`)加权买均价**: **`{c['big100_cum_buy_vwap']:.{dec}f}`** (对比最新收 `{c['latest_close']:.{dec}f}` -> 浮盈 **`{c['big100_unrealized_pnl_pct']:+.2f}%`**)")
+    print(f"- **大资金全口径累计净买(`>=100万`, 主+被)**: **`{c['full_100w_net_yi']:+.2f}亿`** (剔对倒 `{c['full_100w_ex_cross_yi']:+.2f}亿`) | 其中纯主动 `{c['active_100w_net_yi']:+.2f}亿` / 纯被动 `{c['passive_100w_net_yi']:+.2f}亿`")
+    print(f"- **超大单(`>=500万`)全口径累计净买**: **`{c['full_500w_net_yi']:+.2f}亿`** | 隐形拆单脉冲累计 `{c['split_burst_net_yi']:+.2f}亿` | **散户(`<20万`)全口径累计净买 `{c['retail_lt20w_net_yi']:+.2f}亿`**\n")
+    print("| 日期 | 收盘(涨跌) | 成交额 | 均价VWAP | 主动>=100万 | **全口径>=100万(主+被)** | 被动大单净 | 全口径>=500万 | 散户<20万 | 大单买均 |")
+    print("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+    for x in m["days"]:
+        print(
+            f"| {x['date']} | {x['close']:.{dec}f} (`{x['pct']:+.2f}%`) | {x['turnover_yi']:.2f}亿 | {x['vwap']:.{dec}f} | {x['active_100w_net_yi']:+.2f}亿 | **{x['full_100w_net_yi']:+.2f}亿** | {x['passive_100w_net_yi']:+.2f}亿 | {x['full_500w_net_yi']:+.2f}亿 | {x['retail_lt20w_net_yi']:+.2f}亿 | {x['big100_buy_vwap']:.{dec}f} |"
+        )
 
 
 def main():
@@ -1154,6 +1790,8 @@ def main():
     ap.add_argument("query", nargs="?", default="", help="股票名称、代码或 .csv.gz 文件路径")
     ap.add_argument("--list", action="store_true", help="列出云盘缓存中所有可用的 L2 归档文件")
     ap.add_argument("--date", default="", help="指定日期 YYYYMMDD（默认取最新一期）")
+    ap.add_argument("--multi", action="store_true", help="开启多日连续主力账本汇总（默认近 5 日，可用 --days 调整）")
+    ap.add_argument("--days", type=int, default=0, help="多日连续账本天数（如 --days 5，隐含 --multi）")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON（便于其他程序/Agent 解析）")
     ap.add_argument("--top", type=int, default=25, help="展示的最大巨单条数（默认 25）")
     ap.add_argument("--trials", type=int, default=100, help="随机洗牌对照次数（默认 100，设 0 可跳过加速）")
@@ -1175,6 +1813,16 @@ def main():
                 if it.get("has_ticks"):
                     tags += " [+单笔成交]"
                 print(f"  - {it['date']} | {it['stock']:12s} | {it['size_mb']:6.2f} MB{tags} | {it['path']}")
+        return
+
+    if args.multi or args.days > 0:
+        n_days = args.days if args.days > 0 else 5
+        paths = resolve_target_files(args.query, cdir, max_days=n_days)
+        res = analyze_multi_days(paths, top_big=min(15, args.top), perm_trials=0)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print_multi_markdown(res)
         return
 
     target = resolve_target_file(args.query, args.date, cdir)
